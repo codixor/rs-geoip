@@ -1,7 +1,7 @@
 #![allow(unsafe_code)]
 
 use rs_geoip::ip_city_pack::{
-    PACKED_IP_CITY_DB_VERSION, PackedCityRecord, PackedIpCityDb, PackedRangeRecord,
+    CityTimeZones, PACKED_IP_CITY_DB_VERSION, PackedCityRecord, PackedIpCityDb, PackedRangeRecord,
     PagedPackedIpCityDb,
 };
 use rs_geoip::{
@@ -280,4 +280,50 @@ fn resolves_both_pack_formats_from_fixture_bytes() {
     assert_eq!(flat_fix.city_name.as_deref(), Some("Paris"));
     assert_eq!(flat_fix.point, paged_fix.point);
     assert_eq!(flat_fix.city_name, paged_fix.city_name);
+}
+
+#[test]
+fn zone_aware_lookup_matches_all_readers_and_legacy_packs() {
+    let flat = sample_db();
+    let paged = PagedPackedIpCityDb::from_flat(&flat, 1).unwrap();
+    let zones = CityTimeZones::from_city_names([Some("Europe/Paris"), None]).unwrap();
+    let ip = IpAddr::from([1, 0, 0, 42]);
+    for zoned in [false, true] {
+        let (flat_bytes, paged_bytes) = if zoned {
+            (
+                flat.encode_lz4_with_zones(&zones).unwrap(),
+                paged.encode_bytes_with_zones(&zones).unwrap(),
+            )
+        } else {
+            (flat.encode_lz4().unwrap(), paged.encode_bytes().unwrap())
+        };
+        let path = unique_path("zone-paged.bin");
+        fs::write(&path, &paged_bytes).unwrap();
+        // SAFETY: this test owns the immutable file and drops its readers before removal.
+        let mapped = unsafe { GeoIpResolver::from_paged_packed_mmap_file(&path) }.unwrap();
+        for resolver in [
+            GeoIpResolver::from_flat_packed_bytes(&flat_bytes).unwrap(),
+            GeoIpResolver::from_paged_packed_bytes(&paged_bytes).unwrap(),
+            mapped,
+        ] {
+            let result = resolver.lookup_ip_with_zone(ip).unwrap().unwrap();
+            assert_eq!(result.time_zone.as_deref(), zoned.then_some("Europe/Paris"));
+            assert_eq!(Some(result.fix), resolver.lookup_ip(ip).unwrap());
+            assert_eq!(
+                resolver
+                    .lookup_ip_with_zone([1, 0, 1, 7].into())
+                    .unwrap()
+                    .unwrap()
+                    .time_zone,
+                None
+            );
+            assert!(
+                resolver
+                    .lookup_ip_with_zone(Ipv6Addr::LOCALHOST.into())
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        fs::remove_file(path).unwrap();
+    }
 }

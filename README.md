@@ -1,14 +1,14 @@
 # rs-geoip
 
-Look up the country of an IPv4 or IPv6 address offline. The default reader uses only the Rust standard library. It loads and validates the table once, then searches immutable arrays without allocating or locking. Missing ranges return `None`. An IPv4-mapped IPv6 address uses the IPv4 table. Version 0.2.0 requires Rust 1.100 or newer.
-[crates.io](https://crates.io/crates/rs-geoip/0.2.0) · [API reference](https://docs.rs/rs-geoip/0.2.0/rs_geoip/)
+Look up the country of an IPv4 or IPv6 address offline. The default reader uses only the Rust standard library. It loads and validates the table once, then searches immutable arrays without allocating or locking. Missing ranges return `None`. An IPv4-mapped IPv6 address uses the IPv4 table. Version 0.3.0 requires Rust 1.100 or newer.
+[crates.io](https://crates.io/crates/rs-geoip/0.3.0) · [API reference](https://docs.rs/rs-geoip/0.3.0/rs_geoip/)
 
 ## Build a country database
 
 The crate ships without a database. Install the CLI to create `country.bin` and check it before loading it in your application.
 
 ```sh
-cargo install rs-geoip --version 0.2.0 --locked --features build --bin rs-geo-country-build
+cargo install rs-geoip --version 0.3.0 --locked --features build --bin rs-geo-country-build
 ```
 
 Download the numeric IPv4 and IPv6 CSVs and build the database locally. The default source prioritizes the end user's country. Its maintainers publish daily updates. [Dataset and licence](https://github.com/sapics/ip-location-db#country)
@@ -33,7 +33,7 @@ bash scripts/update-country-db.sh \
 
 ```toml
 [dependencies]
-rs-geoip = "0.2.0"
+rs-geoip = "0.3.0"
 ```
 
 ```rust
@@ -69,10 +69,23 @@ If you used the former `rs-geo-ip` workspace crate, change the dependency to `rs
 
 ```toml
 [dependencies]
-rs-geoip = { version = "0.2.0", default-features = false, features = ["city"] }
+rs-geoip = { version = "0.3.0", default-features = false, features = ["city"] }
 ```
 
 `GeoIpResolver::from_flat_packed_file` opens a compressed flat pack. `GeoIpResolver::from_paged_packed_file` opens a paged pack and decodes city blocks on demand. These packs cover IPv4. Supply packs you built locally. The optional `builtin` feature can embed `ip-city-packed.lz4` and `ip-city-packed-paged.bin` when present in the crate's source directory at build time. A missing pack yields `GeoIpError::BuiltinPackUnavailable` when its resolver is requested.
+
+Use `resolver.lookup_ip_with_zone(ip)?` to read the same approximate `GeoFix`
+and a source-supplied `Option<String>` time-zone ID such as `Asia/Dubai`.
+The importer accepts a named `timezone` or `time_zone` column and an optional
+tenth column in the supported headerless city CSV. An old pack or a blank
+field returns a matched city with `time_zone: None`. An IPv6 address or a
+missing city range returns no city match. Resolve the name against your
+application's IANA database and handle unknown names there.
+
+The flat and paged writers use a versioned metadata prefix when zones are
+present. Each distinct name is stored once and each city references its name
+by index. When converting packs in code, use `decode_lz4_with_zones` and
+`encode_bytes_with_zones` to keep the table, as the bundled builders do.
 
 | Feature | Enables |
 | --- | --- |

@@ -39,6 +39,14 @@ pub struct GeoFix {
     pub country_code: Option<String>,
 }
 
+/// Approximate geolocation together with the time-zone name supplied by the city pack.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GeoFixWithZone {
+    pub fix: GeoFix,
+    /// IANA identifier when supplied by the source. Legacy packs have no zone metadata.
+    pub time_zone: Option<String>,
+}
+
 /// Optional local packed-IP resolver for approximate geolocation.
 #[derive(Debug)]
 pub struct GeoIpResolver {
@@ -194,23 +202,58 @@ impl GeoIpResolver {
     ///
     /// Returns [`GeoIpError`] when the packed reader fails.
     pub fn lookup_ipv4(&self, ip: Ipv4Addr) -> Result<Option<GeoFix>, GeoIpError> {
-        let fix = match &self.inner {
+        Ok(self.lookup_ipv4_details(ip)?.map(|(fix, _)| fix))
+    }
+
+    /// Look up the approximate city and its source-supplied time zone in one pass.
+    /// IPv6 addresses have no city match in the IPv4 city packs.
+    ///
+    /// # Errors
+    /// Returns an error if the location coordinates are invalid.
+    pub fn lookup_ip_with_zone(&self, ip: IpAddr) -> Result<Option<GeoFixWithZone>, GeoIpError> {
+        let IpAddr::V4(ip) = ip else { return Ok(None) };
+        Ok(self
+            .lookup_ipv4_details(ip)?
+            .map(|(fix, zone)| GeoFixWithZone {
+                fix,
+                time_zone: zone.map(str::to_owned),
+            }))
+    }
+
+    fn lookup_ipv4_details(
+        &self,
+        ip: Ipv4Addr,
+    ) -> Result<Option<(GeoFix, Option<&str>)>, GeoIpError> {
+        match &self.inner {
             GeoIpResolverInner::Flat(lookup) => lookup
                 .find_ipv4(ip)
-                .map(|found| fix_from_city(found.city, GeoSource::PackedLz4))
-                .transpose()?,
+                .map(|m| {
+                    Ok((
+                        fix_from_city(m.city, GeoSource::PackedLz4)?,
+                        lookup.time_zones().get(m.city_id),
+                    ))
+                })
+                .transpose(),
             GeoIpResolverInner::Paged(lookup) => lookup
                 .find_ipv4(ip)
-                .map(|found| fix_from_city(found.city(), GeoSource::PackedPaged))
-                .transpose()?,
+                .map(|m| {
+                    Ok((
+                        fix_from_city(m.city(), GeoSource::PackedPaged)?,
+                        lookup.time_zones().get(m.city_id),
+                    ))
+                })
+                .transpose(),
             #[cfg(not(target_arch = "wasm32"))]
             GeoIpResolverInner::PagedMmap(lookup) => lookup
                 .find_ipv4(ip)
-                .map(|found| fix_from_city(found.city(), GeoSource::PackedPagedMmap))
-                .transpose()?,
-        };
-
-        Ok(fix)
+                .map(|m| {
+                    Ok((
+                        fix_from_city(m.city(), GeoSource::PackedPagedMmap)?,
+                        lookup.time_zones().get(m.city_id),
+                    ))
+                })
+                .transpose(),
+        }
     }
 }
 

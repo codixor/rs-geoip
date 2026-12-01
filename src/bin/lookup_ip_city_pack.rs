@@ -15,6 +15,8 @@ struct Args {
 
 #[derive(Debug, Serialize)]
 struct LookupOutput<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    time_zone: Option<&'a str>,
     city_id: u32,
     range_start: String,
     range_end: String,
@@ -33,6 +35,7 @@ fn main() -> Result<(), DynError> {
     };
 
     let output = LookupOutput {
+        time_zone: lookup.time_zones().get(found.city_id),
         city_id: found.city_id,
         range_start: found.range_start.to_string(),
         range_end: found.range_end.to_string(),

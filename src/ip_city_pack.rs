@@ -1,5 +1,8 @@
 #![allow(clippy::missing_errors_doc)]
 
+mod zones;
+pub use zones::CityTimeZones;
+
 use lru::LruCache;
 use lz4_flex::{
     block::compress_prepend_size as compress_block_prepend_size, compress_prepend_size,
@@ -132,11 +135,13 @@ pub struct PagedCityBlockMeta {
 
 #[derive(Debug)]
 pub struct PackedIpCityLookup {
+    zones: CityTimeZones,
     db: PackedIpCityDb,
 }
 
 #[derive(Debug)]
 pub struct PagedPackedIpCityLookup {
+    zones: CityTimeZones,
     db: PagedPackedIpCityDb,
     block_cache: PagedBlockCache,
 }
@@ -144,6 +149,7 @@ pub struct PagedPackedIpCityLookup {
 #[derive(Debug)]
 #[cfg(not(target_arch = "wasm32"))]
 pub struct MmapPagedPackedIpCityLookup {
+    zones: CityTimeZones,
     mmap: ReadOnlyMmap,
     payload_offset: usize,
     pod_block_index: Option<Arc<[PagedCityBlockMeta]>>,
@@ -236,16 +242,6 @@ pub enum PackedIpCityError {
 
 impl PagedPackedFileHeader {
     const LEN: usize = std::mem::size_of::<Self>();
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn has_magic(&self) -> bool {
-        self.magic == PAGED_PACKED_FILE_MAGIC
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn payload_len(&self) -> usize {
-        self.payload_len as usize
-    }
 }
 
 impl PagedPackedFileHeaderV2 {
@@ -345,12 +341,27 @@ impl PackedIpCityDb {
         Ok(compress_prepend_size(&encoded))
     }
 
+    /// Write a city pack with its optional IANA name table.
+    pub fn encode_lz4_with_zones(
+        &self,
+        zones: &CityTimeZones,
+    ) -> Result<Vec<u8>, PackedIpCityError> {
+        zones.wrap(self.encode_lz4()?, self.city_count)
+    }
+
+    /// Read the geographic records. Use the paired decoder to preserve zones when repacking.
     pub fn decode_lz4(bytes: &[u8]) -> Result<Self, PackedIpCityError> {
+        Ok(Self::decode_lz4_with_zones(bytes)?.0)
+    }
+
+    pub fn decode_lz4_with_zones(bytes: &[u8]) -> Result<(Self, CityTimeZones), PackedIpCityError> {
+        let (bytes, zones) = CityTimeZones::split(bytes)?;
         let decompressed = decompress_size_prepended(bytes)?;
         let aligned = aligned_bytes(&decompressed);
         let db = from_bytes::<Self, RkyvError>(&aligned).map_err(PackedIpCityError::Decode)?;
         db.validate()?;
-        Ok(db)
+        zones.validate(db.city_count)?;
+        Ok((db, zones))
     }
 }
 
@@ -496,11 +507,28 @@ impl PagedPackedIpCityDb {
         Ok(bytes)
     }
 
+    /// Write a city pack with its optional IANA name table.
+    pub fn encode_bytes_with_zones(
+        &self,
+        zones: &CityTimeZones,
+    ) -> Result<Vec<u8>, PackedIpCityError> {
+        zones.wrap(self.encode_bytes()?, self.city_count)
+    }
+
+    /// Read the geographic records. Use the paired decoder to preserve zones when repacking.
     pub fn decode_bytes(bytes: &[u8]) -> Result<Self, PackedIpCityError> {
+        Ok(Self::decode_bytes_with_zones(bytes)?.0)
+    }
+
+    pub fn decode_bytes_with_zones(
+        bytes: &[u8],
+    ) -> Result<(Self, CityTimeZones), PackedIpCityError> {
+        let (bytes, zones) = CityTimeZones::split(bytes)?;
         let aligned = aligned_bytes(paged_payload_bytes(bytes)?);
         let db = from_bytes::<Self, RkyvError>(&aligned).map_err(PackedIpCityError::Decode)?;
         db.validate()?;
-        Ok(db)
+        zones.validate(db.city_count)?;
+        Ok((db, zones))
     }
 }
 
@@ -584,7 +612,9 @@ fn paged_layout_from_bytes(bytes: &[u8]) -> Result<PagedPackedFileLayout, Packed
         u32::from_ne_bytes(bytes[16..20].try_into().expect("slice length checked")) as usize;
     let block_index_len =
         u32::from_ne_bytes(bytes[20..24].try_into().expect("slice length checked")) as usize;
-    let expected_block_index_len = block_count * std::mem::size_of::<PagedCityBlockMetaPod>();
+    let expected_block_index_len = block_count
+        .checked_mul(std::mem::size_of::<PagedCityBlockMetaPod>())
+        .ok_or(PackedIpCityError::InvalidBlockSize)?;
     if block_index_len != expected_block_index_len {
         return Err(PackedIpCityError::PagedHeaderBlockIndexLengthMismatch {
             expected: expected_block_index_len,
@@ -592,7 +622,9 @@ fn paged_layout_from_bytes(bytes: &[u8]) -> Result<PagedPackedFileLayout, Packed
         });
     }
 
-    let payload_offset = PagedPackedFileHeaderV2::LEN + block_index_len;
+    let payload_offset = PagedPackedFileHeaderV2::LEN
+        .checked_add(block_index_len)
+        .ok_or(PackedIpCityError::InvalidBlockSize)?;
     let actual = bytes
         .len()
         .checked_sub(payload_offset)
@@ -615,82 +647,6 @@ fn paged_layout_from_bytes(bytes: &[u8]) -> Result<PagedPackedFileLayout, Packed
 fn paged_payload_bytes(bytes: &[u8]) -> Result<&[u8], PackedIpCityError> {
     let layout = paged_layout_from_bytes(bytes)?;
     Ok(&bytes[layout.payload_offset..])
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn paged_layout_from_mmap(mmap: &ReadOnlyMmap) -> Result<PagedPackedFileLayout, PackedIpCityError> {
-    if mmap.len() < PagedPackedFileHeader::LEN {
-        return Ok(PagedPackedFileLayout {
-            payload_offset: 0,
-            pod_block_index_offset: None,
-            pod_block_index_len: 0,
-            pod_block_count: None,
-        });
-    }
-
-    let header_slice = mmap.slice(0..PagedPackedFileHeader::LEN)?;
-    let header = header_slice.view::<PagedPackedFileHeader>()?;
-    if !header.has_magic() {
-        return Ok(PagedPackedFileLayout {
-            payload_offset: 0,
-            pod_block_index_offset: None,
-            pod_block_index_len: 0,
-            pod_block_count: None,
-        });
-    }
-
-    if header.version == PAGED_PACKED_FILE_HEADER_VERSION_V1 {
-        let expected = header.payload_len();
-        let actual = mmap
-            .len()
-            .checked_sub(PagedPackedFileHeader::LEN)
-            .ok_or(PackedIpCityError::InvalidBlockSize)?;
-        if actual != expected {
-            return Err(PackedIpCityError::PagedHeaderLengthMismatch { expected, actual });
-        }
-        return Ok(PagedPackedFileLayout {
-            payload_offset: PagedPackedFileHeader::LEN,
-            pod_block_index_offset: None,
-            pod_block_index_len: 0,
-            pod_block_count: None,
-        });
-    }
-
-    if header.version != PAGED_PACKED_FILE_HEADER_VERSION_V2 {
-        return Err(PackedIpCityError::UnsupportedPagedVersion {
-            expected: PAGED_PACKED_FILE_HEADER_VERSION_V2,
-            actual: header.version,
-        });
-    }
-
-    let header_v2_slice = mmap.slice(0..PagedPackedFileHeaderV2::LEN)?;
-    let header_v2 = header_v2_slice.view::<PagedPackedFileHeaderV2>()?;
-    let block_count = header_v2.block_count as usize;
-    let block_index_len = header_v2.block_index_len as usize;
-    let expected_block_index_len = block_count * std::mem::size_of::<PagedCityBlockMetaPod>();
-    if block_index_len != expected_block_index_len {
-        return Err(PackedIpCityError::PagedHeaderBlockIndexLengthMismatch {
-            expected: expected_block_index_len,
-            actual: block_index_len,
-        });
-    }
-
-    let expected = header.payload_len();
-    let payload_offset = PagedPackedFileHeaderV2::LEN + block_index_len;
-    let actual = mmap
-        .len()
-        .checked_sub(payload_offset)
-        .ok_or(PackedIpCityError::InvalidBlockSize)?;
-    if actual != expected {
-        return Err(PackedIpCityError::PagedHeaderLengthMismatch { expected, actual });
-    }
-
-    Ok(PagedPackedFileLayout {
-        payload_offset,
-        pod_block_index_offset: Some(PagedPackedFileHeaderV2::LEN),
-        pod_block_index_len: block_index_len,
-        pod_block_count: Some(block_count),
-    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -759,13 +715,23 @@ fn build_paged_block_cache(block_count: usize, block_cache_capacity: usize) -> P
 }
 
 impl PackedIpCityLookup {
+    /// Zone metadata for this lookup. Legacy packs return no zone for every city.
+    #[must_use]
+    pub fn time_zones(&self) -> &CityTimeZones {
+        &self.zones
+    }
+
     pub fn from_db(db: PackedIpCityDb) -> Result<Self, PackedIpCityError> {
         db.validate()?;
-        Ok(Self { db })
+        Ok(Self {
+            db,
+            zones: CityTimeZones::default(),
+        })
     }
 
     pub fn from_lz4_bytes(bytes: &[u8]) -> Result<Self, PackedIpCityError> {
-        Self::from_db(PackedIpCityDb::decode_lz4(bytes)?)
+        let (db, zones) = PackedIpCityDb::decode_lz4_with_zones(bytes)?;
+        Ok(Self { zones, db })
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -805,6 +771,12 @@ impl PackedIpCityLookup {
 }
 
 impl PagedPackedIpCityLookup {
+    /// Zone metadata for this lookup. Legacy packs return no zone for every city.
+    #[must_use]
+    pub fn time_zones(&self) -> &CityTimeZones {
+        &self.zones
+    }
+
     pub fn from_db(db: PagedPackedIpCityDb) -> Result<Self, PackedIpCityError> {
         let block_cache_capacity = default_paged_block_cache_capacity(&db);
         Self::from_db_with_cache_capacity(db, block_cache_capacity)
@@ -816,21 +788,33 @@ impl PagedPackedIpCityLookup {
     ) -> Result<Self, PackedIpCityError> {
         db.validate()?;
         let block_cache = build_paged_block_cache(db.block_count as usize, block_cache_capacity);
-        Ok(Self { db, block_cache })
+        Ok(Self {
+            db,
+            block_cache,
+            zones: CityTimeZones::default(),
+        })
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PackedIpCityError> {
-        Self::from_db(PagedPackedIpCityDb::decode_bytes(bytes)?)
+        let (db, zones) = PagedPackedIpCityDb::decode_bytes_with_zones(bytes)?;
+        let capacity = default_paged_block_cache_capacity(&db);
+        Ok(Self {
+            block_cache: build_paged_block_cache(db.block_count as usize, capacity),
+            db,
+            zones,
+        })
     }
 
     pub fn from_bytes_with_cache_capacity(
         bytes: &[u8],
         block_cache_capacity: usize,
     ) -> Result<Self, PackedIpCityError> {
-        Self::from_db_with_cache_capacity(
-            PagedPackedIpCityDb::decode_bytes(bytes)?,
-            block_cache_capacity,
-        )
+        let (db, zones) = PagedPackedIpCityDb::decode_bytes_with_zones(bytes)?;
+        Ok(Self {
+            block_cache: build_paged_block_cache(db.block_count as usize, block_cache_capacity),
+            db,
+            zones,
+        })
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1035,6 +1019,12 @@ fn validate_archived_paged_db(db: &ArchivedPagedPackedIpCityDb) -> Result<(), Pa
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(unsafe_code)]
 impl MmapPagedPackedIpCityLookup {
+    /// Zone metadata for this lookup. Legacy packs return no zone for every city.
+    #[must_use]
+    pub fn time_zones(&self) -> &CityTimeZones {
+        &self.zones
+    }
+
     /// Opens a paged packed artifact using the `rs-mmap` backend.
     ///
     /// # Safety
@@ -1075,12 +1065,17 @@ impl MmapPagedPackedIpCityLookup {
         });
         #[cfg(not(any(unix, windows)))]
         let mmap = ReadOnlyMmap::open(path)?;
-        let layout = paged_layout_from_mmap(&mmap)?;
+        let (payload, zones) = CityTimeZones::split(mmap.as_slice())?;
+        let prefix = mmap.len() - payload.len();
+        let mut layout = paged_layout_from_bytes(payload)?;
+        layout.payload_offset += prefix;
+        layout.pod_block_index_offset = layout.pod_block_index_offset.map(|off| off + prefix);
         let db = access::<ArchivedPagedPackedIpCityDb, RkyvError>(
             &mmap.as_slice()[layout.payload_offset..],
         )
         .map_err(PackedIpCityError::Decode)?;
         validate_archived_paged_db(db)?;
+        zones.validate(archived_u32(db.city_count))?;
         let block_count = archived_usize(db.block_count)?;
         if let Some(pod_block_count) = layout.pod_block_count
             && pod_block_count != block_count
@@ -1096,6 +1091,7 @@ impl MmapPagedPackedIpCityLookup {
         let block_cache = build_paged_block_cache(block_count, capacity);
         Ok(Self {
             mmap,
+            zones,
             payload_offset: layout.payload_offset,
             pod_block_index,
             block_cache,

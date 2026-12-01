@@ -1,6 +1,6 @@
 use indexmap::IndexMap;
 use rs_geoip::ip_city_pack::{
-    PACKED_IP_CITY_DB_VERSION, PackedCityRecord, PackedIpCityDb, PackedRangeRecord,
+    CityTimeZones, PACKED_IP_CITY_DB_VERSION, PackedCityRecord, PackedIpCityDb, PackedRangeRecord,
 };
 use serde::Deserialize;
 use std::error::Error;
@@ -14,6 +14,8 @@ type DynError = Box<dyn Error + Send + Sync + 'static>;
 
 #[derive(Debug, Deserialize)]
 struct JsonRecord {
+    #[serde(alias = "time_zone")]
+    timezone: Option<String>,
     ip_range_start: String,
     ip_range_end: String,
     city_name: String,
@@ -24,6 +26,7 @@ struct JsonRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct PackedCityKey {
+    timezone: Option<String>,
     city_name: String,
     country_code: String,
     latitude_bits: u64,
@@ -44,7 +47,7 @@ fn main() -> Result<(), DynError> {
     let input = File::open(&args.input_json)?;
     let packed = build_packed_db(BufReader::new(input))?;
 
-    let compressed = packed.db.encode_lz4()?;
+    let compressed = packed.db.encode_lz4_with_zones(&packed.zones)?;
 
     let mut writer = BufWriter::new(File::create(&args.output_lz4)?);
     writer.write_all(&compressed)?;
@@ -114,6 +117,7 @@ fn print_usage() {
 struct BuildOutput {
     db: PackedIpCityDb,
     stats: PackStats,
+    zones: CityTimeZones,
 }
 
 fn build_packed_db(reader: impl BufRead) -> Result<BuildOutput, DynError> {
@@ -151,7 +155,9 @@ fn build_packed_db(reader: impl BufRead) -> Result<BuildOutput, DynError> {
     stats.city_count = cities.len() as u64;
     stats.range_count = ranges.len() as u64;
 
+    let zones = CityTimeZones::from_city_names(city_ids.keys().map(|key| key.timezone.as_deref()))?;
     Ok(BuildOutput {
+        zones,
         db: PackedIpCityDb {
             version: PACKED_IP_CITY_DB_VERSION,
             city_count: u32::try_from(cities.len())
@@ -189,6 +195,12 @@ fn intern_city(
     record: &JsonRecord,
 ) -> Result<u32, DynError> {
     let key = PackedCityKey {
+        timezone: record
+            .timezone
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
         city_name: record.city_name.clone(),
         country_code: record.country_code.clone(),
         latitude_bits: record.latitude.to_bits(),
@@ -268,5 +280,22 @@ mod tests {
 
         assert_eq!(decoded.range_count, packed.db.range_count);
         assert_eq!(decoded.city_count, packed.db.city_count);
+    }
+    #[test]
+    fn same_city_with_different_zones_keeps_distinct_ranges() {
+        let input = r#"{"ip_range_start":"192.0.2.1","ip_range_end":"192.0.2.1","city_name":"Example","country_code":"US","latitude":40.0,"longitude":-82.0,"timezone":"America/New_York"}
+{"ip_range_start":"192.0.2.2","ip_range_end":"192.0.2.2","city_name":"Example","country_code":"US","latitude":40.0,"longitude":-82.0,"timezone":"America/Chicago"}
+{"ip_range_start":"192.0.2.3","ip_range_end":"192.0.2.3","city_name":"Example","country_code":"US","latitude":40.0,"longitude":-82.0,"timezone":"America/Chicago"}"#;
+        let pack = build_packed_db(Cursor::new(input)).unwrap();
+        assert_eq!(pack.db.city_count, 2);
+        assert_eq!(pack.db.range_count, 2);
+        assert_eq!(
+            pack.zones.get(pack.db.ranges[0].city_id),
+            Some("America/New_York")
+        );
+        assert_eq!(
+            pack.zones.get(pack.db.ranges[1].city_id),
+            Some("America/Chicago")
+        );
     }
 }
