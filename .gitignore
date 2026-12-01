@@ -11,3 +11,9 @@ ip-city-*.json
 *.tsv
 *.tsv.gz
 *.json
+
+/worker/pkg/
+/worker/.wrangler/
+/worker/target/
+/tools/city-refresh/target/
+__pycache__/

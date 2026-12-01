@@ -393,7 +393,7 @@ fn ipv6_ranges_share_city_ids_and_zones_across_all_readers() {
 }
 
 #[test]
-fn corrupt_ipv6_city_id_is_rejected_when_opening_any_reader() {
+fn corrupt_legacy_ipv6_city_id_is_rejected_when_opening_any_reader() {
     let db = sample_db();
     let zones = CityTimeZones::default();
     let ranges = [Ipv6CityRange::new(
@@ -402,10 +402,15 @@ fn corrupt_ipv6_city_id_is_rejected_when_opening_any_reader() {
         0,
     )];
     let mut flat = db.encode_lz4_with_ipv6(&zones, &ranges).unwrap();
-    let mut paged = PagedPackedIpCityDb::from_flat(&db, 1)
-        .unwrap()
-        .encode_bytes_with_ipv6(&zones, &ranges)
-        .unwrap();
+    // IP61 used the same aligned range prefix in both flat and paged packs.
+    let mut paged = flat[..64].to_vec();
+    paged.extend(
+        PagedPackedIpCityDb::from_flat(&db, 1)
+            .unwrap()
+            .encode_bytes()
+            .unwrap(),
+    );
+    assert!(GeoIpResolver::from_paged_packed_bytes(&paged).is_ok());
     for bytes in [&mut flat, &mut paged] {
         // The v1 IPv6 envelope has a 16-byte header and two 16-byte endpoints before the city ID.
         bytes[48..52].copy_from_slice(&db.city_count.to_le_bytes());
@@ -503,4 +508,101 @@ fn command_line_builders_and_lookups_preserve_both_city_feeds() {
         }
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(feature = "city-install")]
+#[test]
+fn completed_download_replaces_database_and_removes_only_its_archive() {
+    use rs_geoip::ip_city_pack::install_paged_download;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("city.bin");
+    let archive = dir.path().join("city.bin.zst");
+    let bytes = PagedPackedIpCityDb::from_flat(&sample_db(), 1)
+        .unwrap()
+        .encode_bytes()
+        .unwrap();
+    fs::write(&path, b"old database").unwrap();
+    fs::write(&archive, zstd::encode_all(bytes.as_slice(), 1).unwrap()).unwrap();
+    assert_eq!(install_paged_download(&archive).unwrap(), path);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[cfg(feature = "city-install")]
+#[test]
+fn unsuccessful_install_keeps_download_and_old_database() {
+    use rs_geoip::ip_city_pack::install_paged_download;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("city.bin");
+    let archive = dir.path().join("city.bin.zst");
+    let mut paged = PagedPackedIpCityDb::from_flat(&sample_db(), 1).unwrap();
+    let valid = paged.encode_bytes().unwrap();
+    let mut truncated = zstd::encode_all(valid.as_slice(), 1).unwrap();
+    truncated.pop();
+    // Valid outer pack structure, corrupt lazy city block.
+    paged.city_block_payloads.fill(0);
+    let corrupt_block = paged.encode_bytes().unwrap();
+    fs::write(&path, &valid).unwrap();
+    for bad in [
+        truncated,
+        b"not zstd".to_vec(),
+        zstd::encode_all(b"not a database".as_slice(), 1).unwrap(),
+        zstd::encode_all(corrupt_block.as_slice(), 1).unwrap(),
+    ] {
+        fs::write(&archive, &bad).unwrap();
+        assert!(install_paged_download(&archive).is_err());
+        assert_eq!(fs::read(&path).unwrap(), valid);
+        assert_eq!(fs::read(&archive).unwrap(), bad);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+}
+
+#[cfg(feature = "city-install")]
+#[test]
+fn blocked_replacement_keeps_the_download_for_retry() {
+    use rs_geoip::ip_city_pack::install_paged_download;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("city.bin");
+    let archive = dir.path().join("city.bin.zst");
+    let bytes = PagedPackedIpCityDb::from_flat(&sample_db(), 1)
+        .unwrap()
+        .encode_bytes()
+        .unwrap();
+    let compressed = zstd::encode_all(bytes.as_slice(), 1).unwrap();
+    fs::write(&archive, &compressed).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(install_paged_download(&archive).is_err());
+    assert_eq!(fs::read(&archive).unwrap(), compressed);
+    assert!(path.is_dir());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    fs::remove_dir(&path).unwrap();
+    assert_eq!(install_paged_download(&archive).unwrap(), path);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[cfg(all(feature = "city-install", feature = "build"))]
+#[test]
+fn cli_installs_download_then_runs_offline_with_only_the_bin() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("city.bin.zst");
+    let paged = PagedPackedIpCityDb::from_flat(&sample_db(), 1)
+        .unwrap()
+        .encode_bytes()
+        .unwrap();
+    fs::write(&archive, zstd::encode_all(paged.as_slice(), 1).unwrap()).unwrap();
+    let cli = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_lookup_ip_city_pack_paged"))
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+    };
+    let install = cli(&["--install-zst", "city.bin.zst"]);
+    assert!(install.status.success(), "{:?}", install.stderr);
+    let query = cli(&["--input-bin", "city.bin", "--ip", "1.0.0.42"]);
+    assert!(query.status.success(), "{:?}", query.stderr);
+    let found: serde_json::Value = serde_json::from_slice(&query.stdout).unwrap();
+    assert_eq!(found["city_name"], "Paris");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }

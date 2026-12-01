@@ -99,16 +99,48 @@ cargo run --features city,build --bin lookup_ip_city_pack_paged -- \
 
 Replace the documentation address with one covered by your data. Both
 `lookup_ip` and `lookup_ip_with_zone` search the supplied address family.
-IPv4 and IPv6 ranges share the same city IDs and zone names. The mmap reader
-searches the IPv6 index directly in the file. Existing IPv4-only packs still
-open, including those without time zones. For dual-stack packs, use the new
-reader. When converting in code, pair `decode_lz4_with_ipv6` with
-`encode_bytes_with_ipv6` to preserve both address families and their zones.
+IPv4 and IPv6 ranges share city IDs and time zones. The dual-stack paged builder
+writes the IP62 format. It stores exact inclusive endpoints in pages of up to
+1,024 ranges per address family. The mmap reader validates the pages at open,
+then searches a mapped directory and caches up to 32 decoded range pages.
+The owned reader expands both indexes in memory. Both readers accept older
+paged packs (including IPv4-only files). IP62 files require the updated reader.
+The flat format is unchanged. To convert a flat pack in code, pair
+`decode_lz4_with_ipv6` with `encode_bytes_with_ipv6`.
+
+Using the [December 2026 city-pack refresh](https://github.com/codixor/rs-geoip/releases/tag/city-packs-2026-12-01-r2)
+as input, the builder produces a 32,171,364-byte IP62 file from the same
+3,596,612 IPv4 and 3,920,416 IPv6 ranges as the 202,000,996-byte IP61 file.
+To verify a rebuild, set `RS_GEOIP_BASELINE` and `RS_GEOIP_CANDIDATE` to the
+two immutable paged files and run
+`cargo test --release --features city --test paged_pack_parity -- --ignored --nocapture`.
+
+The [daily city-data Worker](worker/README.md) checks the upstream IP range digests
+and dispatches a data build when they change.
+
+### Install a downloaded city pack
+
+Finish downloading the release archive into the application's database directory
+and verify its release checksum. Pass that app-owned download to the installer:
+
+```sh
+cargo run --features city-install,build --bin lookup_ip_city_pack_paged -- \
+  --install-zst ip-city-packed-paged.bin.zst
+```
+
+The installer streams into a temporary file beside the archive, checks the
+indexes and every city block, and atomically installs `ip-city-packed-paged.bin`.
+It then deletes the consumed `.zst`. A failed decode or replacement preserves
+the previous database and the download. Subsequent offline lookups use
+`--input-bin ip-city-packed-paged.bin --ip <address>`. Rust applications can call
+`rs_geoip::ip_city_pack::install_paged_download(path)` in their download-completion
+handler. The compact December pack occupies 32,171,364 bytes after installation.
 
 | Feature | Enables |
 | --- | --- |
 | `country` (default) | IPv4 and IPv6 country reader |
 | `city` | Flat and paged city lookups, plus the native file APIs |
+| `city-install` | Install completed native `.bin.zst` downloads and remove the archive after validation |
 | `builtin` | City lookup with optional local packs embedded at compile time |
 | `build` | Country builder with `country`, local city tools with `city` |
 | `native-tools` | City tools with HTTP input support and the city benchmark |
