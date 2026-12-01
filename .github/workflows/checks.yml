@@ -23,6 +23,9 @@ jobs:
           persist-credentials: false
       - run: cargo fmt --all --check
       - run: bash scripts/feature-matrix.sh "$FEATURES"
+      - name: Check the completed-download installer
+        if: matrix.features == 'city,build'
+        run: bash scripts/feature-matrix.sh "city-install,build"
       - name: Check source-only repository and package contents
         if: matrix.features == 'country'
         shell: bash

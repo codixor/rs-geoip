@@ -11,3 +11,6 @@ ip-city-*.json
 *.tsv
 *.tsv.gz
 *.json
+
+/tools/city-refresh/target/
+__pycache__/
