@@ -1,14 +1,14 @@
 # rs-geoip
 
-Look up the country of an IPv4 or IPv6 address offline. The default reader uses only the Rust standard library. It loads and validates the table once, then searches immutable arrays without allocating or locking. Missing ranges return `None`. An IPv4-mapped IPv6 address uses the IPv4 table. Version 0.4.0 requires Rust 1.100 or newer.
-[crates.io](https://crates.io/crates/rs-geoip/0.4.0) · [API reference](https://docs.rs/rs-geoip/0.4.0/rs_geoip/)
+Look up the country of an IPv4 or IPv6 address offline. The default reader uses only the Rust standard library. It loads and validates the table once, then searches immutable arrays without allocating or locking. Missing ranges return `None`. An IPv4-mapped IPv6 address uses the IPv4 table. Version 0.5.0 requires Rust 1.100 or newer.
+[crates.io](https://crates.io/crates/rs-geoip/0.5.0) · [API reference](https://docs.rs/rs-geoip/0.5.0/rs_geoip/)
 
 ## Build a country database
 
 The crate ships without a database. Install the CLI to create `country.bin` and check it before loading it in your application.
 
 ```sh
-cargo install rs-geoip --version 0.4.0 --locked --features build --bin rs-geo-country-build
+cargo install rs-geoip --version 0.5.0 --locked --features build --bin rs-geo-country-build
 ```
 
 Download the numeric IPv4 and IPv6 CSVs and build the database locally. The default source prioritizes the end user's country. Its maintainers publish daily updates. [Dataset and licence](https://github.com/sapics/ip-location-db#country)
@@ -33,7 +33,7 @@ bash scripts/update-country-db.sh \
 
 ```toml
 [dependencies]
-rs-geoip = "0.4.0"
+rs-geoip = "0.5.0"
 ```
 
 ```rust
@@ -69,10 +69,10 @@ If you used the former `rs-geo-ip` workspace crate, change the dependency to `rs
 
 ```toml
 [dependencies]
-rs-geoip = { version = "0.4.0", default-features = false, features = ["city"] }
+rs-geoip = { version = "0.5.0", default-features = false, features = ["city"] }
 ```
 
-`GeoIpResolver::from_flat_packed_file` opens a compressed flat pack. `GeoIpResolver::from_paged_packed_file` opens a paged pack and decodes city blocks on demand. Both readers support IPv4 and IPv6. Download the flat or paged city pack, checksums and data notice from the [0.4.0 release](https://github.com/codixor/rs-geoip/releases/tag/v0.4.0), or supply a locally built pack. The optional `builtin` feature can embed `ip-city-packed.lz4` and `ip-city-packed-paged.bin` when present in the crate's source directory at build time. A missing pack yields `GeoIpError::BuiltinPackUnavailable` when its resolver is requested.
+`GeoIpResolver::from_flat_packed_file` opens a compressed flat pack. `GeoIpResolver::from_paged_packed_file` opens a paged pack and decodes city blocks on demand. Both readers support IPv4 and IPv6. The [0.5.0 release](https://github.com/codixor/rs-geoip/releases/tag/v0.5.0) provides the compact paged download, checksums and data notice. The [December 1 data release](https://github.com/codixor/rs-geoip/releases/tag/city-packs-2026-12-01-r2) also provides the same snapshot in the flat format. The optional `builtin` feature can embed `ip-city-packed.lz4` and `ip-city-packed-paged.bin` when present in the crate's source directory at build time. A missing pack yields `GeoIpError::BuiltinPackUnavailable` when its resolver is requested.
 
 Use `resolver.lookup_ip_with_zone(ip)?` to read the same approximate `GeoFix`
 and a source-supplied `Option<String>` time-zone ID such as `Asia/Dubai`.
@@ -123,8 +123,8 @@ Finish downloading the release archive into the application's database directory
 and verify its release checksum. Pass that app-owned download to the installer:
 
 ```sh
-cargo run --features city-install,build --bin lookup_ip_city_pack_paged -- \
-  --install-zst ip-city-packed-paged.bin.zst
+cargo install rs-geoip --version 0.5.0 --locked --features city-install,build --bin lookup_ip_city_pack_paged
+lookup_ip_city_pack_paged --install-zst ip-city-packed-paged.bin.zst
 ```
 
 The installer streams into a temporary file beside the archive, checks the

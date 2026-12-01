@@ -10,6 +10,8 @@ The builder also accepts other sources with the same CSV layout. Set a label ide
 
 ## Published city packs
 
+The 0.5.0 compact city pack preserves the December 1 enriched snapshot. The boundary-derived compilation is available under ODbL 1.0. Its source data retain their respective licences. The release supplies the attribution notice, machine-readable time-zone changes and overlap decisions. [0.5.0 data notice](https://github.com/codixor/rs-geoip/releases/download/v0.5.0/DATA-NOTICE.txt)
+
 The 0.4.0 city release uses [IP to City Lite by DB-IP](https://db-ip.com/db/download/ip-to-city-lite),
 in the [sapics CSV layout](https://github.com/sapics/ip-location-db#city), and the
 [GeoNames cities500 geographical database](https://download.geonames.org/export/dump/).

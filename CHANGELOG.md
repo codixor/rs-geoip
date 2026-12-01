@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0
+
+- Build compact IP62 city packs for IPv4 and IPv6 while retaining support for earlier paged formats.
+- Install a completed Zstandard download with the native `city-install` feature. The installer validates the pack, atomically replaces the database and removes the archive on success.
+- Distribute the December 1 city snapshot as a 25,329,544-byte download. The installed database is 32,171,364 bytes.
+
 ## 0.4.0
 
 - Build and query IPv4 and IPv6 city ranges in flat, paged, and mapped packs.
