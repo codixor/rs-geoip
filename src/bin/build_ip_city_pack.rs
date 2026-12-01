@@ -47,7 +47,13 @@ fn main() -> Result<(), DynError> {
     let inputs = args
         .input_json
         .iter()
-        .map(|path| File::open(path).map(BufReader::new))
+        .map(|path| -> io::Result<Box<dyn BufRead>> {
+            if path.as_os_str() == "-" {
+                Ok(Box::new(BufReader::new(io::stdin())))
+            } else {
+                Ok(Box::new(BufReader::new(File::open(path)?)))
+            }
+        })
         .collect::<io::Result<Vec<_>>>()?;
     let packed = build_packed_db(inputs)?;
 
@@ -121,7 +127,7 @@ impl Args {
 
 fn print_usage() {
     eprintln!(
-        "Usage:\n  cargo run --features city,build --bin build_ip_city_pack -- \\\n    --input-json <merged ip-city json> [--input-json <second feed>] \\\n    --output-lz4 <packed output.lz4>"
+        "Usage:\n  cargo run --features city,build --bin build_ip_city_pack -- \\\n    --input-json <merged ip-city json or -> [--input-json <second feed>] \\\n    --output-lz4 <packed output.lz4>"
     );
 }
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - Build and query IPv4 and IPv6 city ranges in flat, paged, and mapped packs.
   Both families share city coordinates and optional time zones. Older IPv4-only
