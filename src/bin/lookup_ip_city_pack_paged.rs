@@ -1,7 +1,7 @@
 use rs_geoip::ip_city_pack::PagedPackedIpCityLookup;
 use serde::Serialize;
 use std::error::Error;
-use std::net::Ipv4Addr;
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -10,7 +10,7 @@ type DynError = Box<dyn Error + Send + Sync + 'static>;
 #[derive(Debug)]
 struct Args {
     input_bin: PathBuf,
-    ip: Ipv4Addr,
+    ip: IpAddr,
 }
 
 #[derive(Debug, Serialize)]
@@ -29,7 +29,7 @@ struct LookupOutput<'a> {
 fn main() -> Result<(), DynError> {
     let args = Args::parse(std::env::args().skip(1))?;
     let lookup = PagedPackedIpCityLookup::from_file(&args.input_bin)?;
-    let Some(found) = lookup.find_ipv4(args.ip) else {
+    let Some(found) = lookup.find_ip(args.ip) else {
         eprintln!("no match for {}", args.ip);
         std::process::exit(2);
     };
@@ -73,8 +73,8 @@ impl Args {
         Ok(Self {
             input_bin: input_bin
                 .ok_or_else(|| "missing required --input-bin <path> argument".to_string())?,
-            ip: Ipv4Addr::from_str(
-                &ip.ok_or_else(|| "missing required --ip <ipv4> argument".to_string())?,
+            ip: IpAddr::from_str(
+                &ip.ok_or_else(|| "missing required --ip <ip> argument".to_string())?,
             )?,
         })
     }
@@ -82,6 +82,6 @@ impl Args {
 
 fn print_usage() {
     eprintln!(
-        "Usage:\n  cargo run --features city,build --bin lookup_ip_city_pack_paged -- \\\n    --input-bin <paged output.bin> \\\n    --ip <ipv4>"
+        "Usage:\n  cargo run --features city,build --bin lookup_ip_city_pack_paged -- \\\n    --input-bin <paged output.bin> \\\n    --ip <ip>"
     );
 }

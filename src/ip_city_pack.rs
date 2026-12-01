@@ -1,6 +1,9 @@
 #![allow(clippy::missing_errors_doc)]
 
+mod ipv6;
 mod zones;
+pub use ipv6::Ipv6CityRange;
+use ipv6::Ipv6Layout;
 pub use zones::CityTimeZones;
 
 use lru::LruCache;
@@ -20,7 +23,7 @@ use rkyv::{access, access_unchecked};
 use rs_mmap::ReadOnlyMmap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::num::NonZeroUsize;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
@@ -135,12 +138,14 @@ pub struct PagedCityBlockMeta {
 
 #[derive(Debug)]
 pub struct PackedIpCityLookup {
+    ipv6: Vec<Ipv6CityRange>,
     zones: CityTimeZones,
     db: PackedIpCityDb,
 }
 
 #[derive(Debug)]
 pub struct PagedPackedIpCityLookup {
+    ipv6: Vec<Ipv6CityRange>,
     zones: CityTimeZones,
     db: PagedPackedIpCityDb,
     block_cache: PagedBlockCache,
@@ -149,6 +154,7 @@ pub struct PagedPackedIpCityLookup {
 #[derive(Debug)]
 #[cfg(not(target_arch = "wasm32"))]
 pub struct MmapPagedPackedIpCityLookup {
+    ipv6: Ipv6Layout,
     zones: CityTimeZones,
     mmap: ReadOnlyMmap,
     payload_offset: usize,
@@ -171,16 +177,43 @@ pub struct IpCityMatch<'a> {
     pub city: &'a PackedCityRecord,
 }
 
-#[derive(Debug, Clone)]
-pub struct PagedIpCityMatch {
+/// A flat-pack match with inclusive endpoints in the queried address family.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CityRangeMatch<'a> {
     pub city_id: u32,
-    pub range_start: Ipv4Addr,
-    pub range_end: Ipv4Addr,
+    pub range_start: IpAddr,
+    pub range_end: IpAddr,
+    pub city: &'a PackedCityRecord,
+}
+
+#[derive(Debug, Clone)]
+pub struct PagedIpCityMatch<A = Ipv4Addr> {
+    pub city_id: u32,
+    pub range_start: A,
+    pub range_end: A,
     block: Arc<[PackedCityRecord]>,
     slot_in_block: usize,
 }
 
-impl PagedIpCityMatch {
+impl<A> PagedIpCityMatch<A> {
+    fn load(
+        city_id: u32,
+        range_start: A,
+        range_end: A,
+        block_size: u32,
+        load_block: impl FnOnce(u32) -> Result<Arc<[PackedCityRecord]>, PackedIpCityError>,
+    ) -> Option<Self> {
+        let block = load_block(city_id / block_size).ok()?;
+        let slot_in_block = (city_id % block_size) as usize;
+        (slot_in_block < block.len()).then_some(Self {
+            city_id,
+            range_start,
+            range_end,
+            block,
+            slot_in_block,
+        })
+    }
+
     #[must_use]
     pub fn city(&self) -> &PackedCityRecord {
         &self.block[self.slot_in_block]
@@ -349,12 +382,35 @@ impl PackedIpCityDb {
         zones.wrap(self.encode_lz4()?, self.city_count)
     }
 
-    /// Read the geographic records. Use the paired decoder to preserve zones when repacking.
+    /// Encode IPv4 and IPv6 ranges sharing one city and time-zone dictionary.
+    /// Empty IPv6 input preserves the older format byte for byte.
+    pub fn encode_lz4_with_ipv6(
+        &self,
+        zones: &CityTimeZones,
+        ipv6: &[Ipv6CityRange],
+    ) -> Result<Vec<u8>, PackedIpCityError> {
+        self.validate()?;
+        ipv6::wrap(self.encode_lz4_with_zones(zones)?, ipv6, self.city_count)
+    }
+
+    /// Open legacy and dual-stack packs. Preserve all three parts when converting a pack.
+    pub fn decode_lz4_with_ipv6(
+        bytes: &[u8],
+    ) -> Result<(Self, CityTimeZones, Vec<Ipv6CityRange>), PackedIpCityError> {
+        let layout = Ipv6Layout::parse(bytes)?;
+        let (db, zones) = Self::decode_lz4_with_zones(&bytes[layout.payload_offset..])?;
+        let ranges = layout.ranges(bytes);
+        Ipv6CityRange::validate(ranges, db.city_count)?;
+        Ok((db, zones, ranges.to_vec()))
+    }
+
+    /// Read geographic records from IPv4-only packs. Use the dual-stack decoder for arbitrary packs.
     pub fn decode_lz4(bytes: &[u8]) -> Result<Self, PackedIpCityError> {
         Ok(Self::decode_lz4_with_zones(bytes)?.0)
     }
 
     pub fn decode_lz4_with_zones(bytes: &[u8]) -> Result<(Self, CityTimeZones), PackedIpCityError> {
+        ipv6::require_legacy_payload(bytes)?;
         let (bytes, zones) = CityTimeZones::split(bytes)?;
         let decompressed = decompress_size_prepended(bytes)?;
         let aligned = aligned_bytes(&decompressed);
@@ -515,7 +571,28 @@ impl PagedPackedIpCityDb {
         zones.wrap(self.encode_bytes()?, self.city_count)
     }
 
-    /// Read the geographic records. Use the paired decoder to preserve zones when repacking.
+    /// Encode IPv4 and IPv6 ranges sharing one city and time-zone dictionary.
+    /// Empty IPv6 input preserves the older format byte for byte.
+    pub fn encode_bytes_with_ipv6(
+        &self,
+        zones: &CityTimeZones,
+        ipv6: &[Ipv6CityRange],
+    ) -> Result<Vec<u8>, PackedIpCityError> {
+        ipv6::wrap(self.encode_bytes_with_zones(zones)?, ipv6, self.city_count)
+    }
+
+    /// Open legacy and dual-stack packs. Preserve all three parts when converting a pack.
+    pub fn decode_bytes_with_ipv6(
+        bytes: &[u8],
+    ) -> Result<(Self, CityTimeZones, Vec<Ipv6CityRange>), PackedIpCityError> {
+        let layout = Ipv6Layout::parse(bytes)?;
+        let (db, zones) = Self::decode_bytes_with_zones(&bytes[layout.payload_offset..])?;
+        let ranges = layout.ranges(bytes);
+        Ipv6CityRange::validate(ranges, db.city_count)?;
+        Ok((db, zones, ranges.to_vec()))
+    }
+
+    /// Read geographic records from IPv4-only packs. Use the dual-stack decoder for arbitrary packs.
     pub fn decode_bytes(bytes: &[u8]) -> Result<Self, PackedIpCityError> {
         Ok(Self::decode_bytes_with_zones(bytes)?.0)
     }
@@ -523,6 +600,7 @@ impl PagedPackedIpCityDb {
     pub fn decode_bytes_with_zones(
         bytes: &[u8],
     ) -> Result<(Self, CityTimeZones), PackedIpCityError> {
+        ipv6::require_legacy_payload(bytes)?;
         let (bytes, zones) = CityTimeZones::split(bytes)?;
         let aligned = aligned_bytes(paged_payload_bytes(bytes)?);
         let db = from_bytes::<Self, RkyvError>(&aligned).map_err(PackedIpCityError::Decode)?;
@@ -714,6 +792,32 @@ fn build_paged_block_cache(block_count: usize, block_cache_capacity: usize) -> P
     }
 }
 
+fn ipv4_range(ranges: &[PackedRangeRecord], ip: u32) -> Option<PackedRangeRecord> {
+    let range = *ranges.get(ranges.partition_point(|r| r.ip_range_end < ip))?;
+    (range.ip_range_start <= ip).then_some(range)
+}
+
+fn ip_range(
+    ip: IpAddr,
+    ipv6: &[Ipv6CityRange],
+    ipv4: impl FnOnce(u32) -> Option<PackedRangeRecord>,
+) -> Option<(u32, IpAddr, IpAddr)> {
+    match ip {
+        IpAddr::V4(addr) => {
+            let r = ipv4(u32::from(addr))?;
+            Some((
+                r.city_id,
+                Ipv4Addr::from(r.ip_range_start).into(),
+                Ipv4Addr::from(r.ip_range_end).into(),
+            ))
+        }
+        IpAddr::V6(addr) => {
+            let r = Ipv6CityRange::find(ipv6, addr)?;
+            Some((r.city_id(), r.start().into(), r.end().into()))
+        }
+    }
+}
+
 impl PackedIpCityLookup {
     /// Zone metadata for this lookup. Legacy packs return no zone for every city.
     #[must_use]
@@ -726,12 +830,13 @@ impl PackedIpCityLookup {
         Ok(Self {
             db,
             zones: CityTimeZones::default(),
+            ipv6: Vec::new(),
         })
     }
 
     pub fn from_lz4_bytes(bytes: &[u8]) -> Result<Self, PackedIpCityError> {
-        let (db, zones) = PackedIpCityDb::decode_lz4_with_zones(bytes)?;
-        Ok(Self { zones, db })
+        let (db, zones, ipv6) = PackedIpCityDb::decode_lz4_with_ipv6(bytes)?;
+        Ok(Self { ipv6, zones, db })
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -751,21 +856,25 @@ impl PackedIpCityLookup {
 
     #[must_use]
     pub fn find_ipv4_u32(&self, ip: u32) -> Option<IpCityMatch<'_>> {
-        let index = self
-            .db
-            .ranges
-            .partition_point(|range| range.ip_range_end < ip);
-        let range = self.db.ranges.get(index)?;
-        if ip < range.ip_range_start || ip > range.ip_range_end {
-            return None;
-        }
-
-        let city = self.db.cities.get(range.city_id as usize)?;
+        let r = ipv4_range(&self.db.ranges, ip)?;
         Some(IpCityMatch {
-            city_id: range.city_id,
-            range_start: Ipv4Addr::from(range.ip_range_start),
-            range_end: Ipv4Addr::from(range.ip_range_end),
-            city,
+            city_id: r.city_id,
+            range_start: Ipv4Addr::from(r.ip_range_start),
+            range_end: Ipv4Addr::from(r.ip_range_end),
+            city: self.db.cities.get(r.city_id as usize)?,
+        })
+    }
+
+    /// Search the inclusive ranges for this address family.
+    #[must_use]
+    pub fn find_ip(&self, ip: IpAddr) -> Option<CityRangeMatch<'_>> {
+        let (city_id, range_start, range_end) =
+            ip_range(ip, &self.ipv6, |ip| ipv4_range(&self.db.ranges, ip))?;
+        Some(CityRangeMatch {
+            city_id,
+            range_start,
+            range_end,
+            city: self.db.cities.get(city_id as usize)?,
         })
     }
 }
@@ -792,15 +901,17 @@ impl PagedPackedIpCityLookup {
             db,
             block_cache,
             zones: CityTimeZones::default(),
+            ipv6: Vec::new(),
         })
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PackedIpCityError> {
-        let (db, zones) = PagedPackedIpCityDb::decode_bytes_with_zones(bytes)?;
+        let (db, zones, ipv6) = PagedPackedIpCityDb::decode_bytes_with_ipv6(bytes)?;
         let capacity = default_paged_block_cache_capacity(&db);
         Ok(Self {
             block_cache: build_paged_block_cache(db.block_count as usize, capacity),
             db,
+            ipv6,
             zones,
         })
     }
@@ -809,10 +920,11 @@ impl PagedPackedIpCityLookup {
         bytes: &[u8],
         block_cache_capacity: usize,
     ) -> Result<Self, PackedIpCityError> {
-        let (db, zones) = PagedPackedIpCityDb::decode_bytes_with_zones(bytes)?;
+        let (db, zones, ipv6) = PagedPackedIpCityDb::decode_bytes_with_ipv6(bytes)?;
         Ok(Self {
             block_cache: build_paged_block_cache(db.block_count as usize, block_cache_capacity),
             db,
+            ipv6,
             zones,
         })
     }
@@ -839,30 +951,29 @@ impl PagedPackedIpCityLookup {
     }
 
     pub fn find_ipv4_u32(&self, ip: u32) -> Option<PagedIpCityMatch> {
-        let index = self
-            .db
-            .ranges
-            .partition_point(|range| range.ip_range_end < ip);
-        let range = self.db.ranges.get(index)?;
-        if ip < range.ip_range_start || ip > range.ip_range_end {
-            return None;
-        }
+        let r = ipv4_range(&self.db.ranges, ip)?;
+        self.city_match(
+            r.city_id,
+            Ipv4Addr::from(r.ip_range_start),
+            Ipv4Addr::from(r.ip_range_end),
+        )
+    }
 
-        let city_id = range.city_id as usize;
-        let block_size = self.db.block_size as usize;
-        let block_id = city_id / block_size;
-        let slot_in_block = city_id % block_size;
-        let block = self.decode_city_block(u32::try_from(block_id).ok()?).ok()?;
-        if slot_in_block >= block.len() {
-            return None;
-        }
+    /// Search the inclusive ranges for this address family.
+    #[must_use]
+    pub fn find_ip(&self, ip: IpAddr) -> Option<PagedIpCityMatch<IpAddr>> {
+        let (city_id, start, end) = ip_range(ip, &self.ipv6, |ip| ipv4_range(&self.db.ranges, ip))?;
+        self.city_match(city_id, start, end)
+    }
 
-        Some(PagedIpCityMatch {
-            city_id: range.city_id,
-            range_start: Ipv4Addr::from(range.ip_range_start),
-            range_end: Ipv4Addr::from(range.ip_range_end),
-            block,
-            slot_in_block,
+    fn city_match<A>(
+        &self,
+        city_id: u32,
+        range_start: A,
+        range_end: A,
+    ) -> Option<PagedIpCityMatch<A>> {
+        PagedIpCityMatch::load(city_id, range_start, range_end, self.db.block_size, |id| {
+            self.decode_city_block(id)
         })
     }
 
@@ -1065,7 +1176,9 @@ impl MmapPagedPackedIpCityLookup {
         });
         #[cfg(not(any(unix, windows)))]
         let mmap = ReadOnlyMmap::open(path)?;
-        let (payload, zones) = CityTimeZones::split(mmap.as_slice())?;
+        let ipv6 = Ipv6Layout::parse(mmap.as_slice())?;
+        ipv6::require_legacy_payload(&mmap.as_slice()[ipv6.payload_offset..])?;
+        let (payload, zones) = CityTimeZones::split(&mmap.as_slice()[ipv6.payload_offset..])?;
         let prefix = mmap.len() - payload.len();
         let mut layout = paged_layout_from_bytes(payload)?;
         layout.payload_offset += prefix;
@@ -1076,6 +1189,7 @@ impl MmapPagedPackedIpCityLookup {
         .map_err(PackedIpCityError::Decode)?;
         validate_archived_paged_db(db)?;
         zones.validate(archived_u32(db.city_count))?;
+        Ipv6CityRange::validate(ipv6.ranges(mmap.as_slice()), archived_u32(db.city_count))?;
         let block_count = archived_usize(db.block_count)?;
         if let Some(pod_block_count) = layout.pod_block_count
             && pod_block_count != block_count
@@ -1091,6 +1205,7 @@ impl MmapPagedPackedIpCityLookup {
         let block_cache = build_paged_block_cache(block_count, capacity);
         Ok(Self {
             mmap,
+            ipv6,
             zones,
             payload_offset: layout.payload_offset,
             pod_block_index,
@@ -1110,30 +1225,46 @@ impl MmapPagedPackedIpCityLookup {
 
     #[must_use]
     pub fn find_ipv4_u32(&self, ip: u32) -> Option<PagedIpCityMatch> {
+        let r = self.ipv4_range(ip)?;
+        self.city_match(
+            r.city_id,
+            Ipv4Addr::from(r.ip_range_start),
+            Ipv4Addr::from(r.ip_range_end),
+        )
+    }
+
+    /// Search the inclusive ranges for this address family.
+    #[must_use]
+    pub fn find_ip(&self, ip: IpAddr) -> Option<PagedIpCityMatch<IpAddr>> {
+        let (city_id, start, end) = ip_range(ip, self.ipv6.ranges(self.mmap.as_slice()), |ip| {
+            self.ipv4_range(ip)
+        })?;
+        self.city_match(city_id, start, end)
+    }
+
+    fn city_match<A>(
+        &self,
+        city_id: u32,
+        range_start: A,
+        range_end: A,
+    ) -> Option<PagedIpCityMatch<A>> {
+        PagedIpCityMatch::load(
+            city_id,
+            range_start,
+            range_end,
+            archived_u32(self.archived_db().block_size),
+            |id| self.decode_city_block(id),
+        )
+    }
+    fn ipv4_range(&self, ip: u32) -> Option<PackedRangeRecord> {
         let db = self.archived_db();
-        let index = db.ranges.partition_point(|range| range.ip_range_end < ip);
-        let range = db.ranges.get(index)?;
-        let range_start = archived_u32(range.ip_range_start);
-        let range_end = archived_u32(range.ip_range_end);
-        if ip < range_start || ip > range_end {
-            return None;
-        }
-
-        let city_id = archived_u32(range.city_id) as usize;
-        let block_size = archived_u32(db.block_size) as usize;
-        let block_id = city_id / block_size;
-        let slot_in_block = city_id % block_size;
-        let block = self.decode_city_block(u32::try_from(block_id).ok()?).ok()?;
-        if slot_in_block >= block.len() {
-            return None;
-        }
-
-        Some(PagedIpCityMatch {
-            city_id: archived_u32(range.city_id),
-            range_start: Ipv4Addr::from(range_start),
-            range_end: Ipv4Addr::from(range_end),
-            block,
-            slot_in_block,
+        let index = db.ranges.partition_point(|r| r.ip_range_end < ip);
+        let r = db.ranges.get(index)?;
+        let start = archived_u32(r.ip_range_start);
+        (start <= ip).then(|| PackedRangeRecord {
+            city_id: archived_u32(r.city_id),
+            ip_range_start: start,
+            ip_range_end: archived_u32(r.ip_range_end),
         })
     }
 

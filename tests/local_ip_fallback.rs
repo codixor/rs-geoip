@@ -1,8 +1,8 @@
 #![allow(unsafe_code)]
 
 use rs_geoip::ip_city_pack::{
-    CityTimeZones, PACKED_IP_CITY_DB_VERSION, PackedCityRecord, PackedIpCityDb, PackedRangeRecord,
-    PagedPackedIpCityDb,
+    CityTimeZones, Ipv6CityRange, PACKED_IP_CITY_DB_VERSION, PackedCityRecord, PackedIpCityDb,
+    PackedRangeRecord, PagedPackedIpCityDb,
 };
 use rs_geoip::{
     AccuracyKind, GeoIpError, GeoIpFormat, GeoIpResolver, GeoSource, lookup_ip_in_flat_packed_file,
@@ -138,7 +138,7 @@ fn paged_resolver_returns_approximate_fix() {
 }
 
 #[test]
-fn ipv6_returns_none_for_current_dataset() {
+fn ipv6_returns_none_for_legacy_ipv4_only_pack() {
     let path = write_flat_fixture();
     let resolver = GeoIpResolver::from_flat_packed_file(&path).expect("open flat resolver");
     let fix = resolver
@@ -326,4 +326,181 @@ fn zone_aware_lookup_matches_all_readers_and_legacy_packs() {
         }
         fs::remove_file(path).unwrap();
     }
+}
+
+#[test]
+fn ipv6_ranges_share_city_ids_and_zones_across_all_readers() {
+    let mut db = sample_db();
+    let zones = CityTimeZones::from_city_names([Some("Europe/Paris"), None]).unwrap();
+    let start = "2001:db8:abcd:1234::fffe".parse::<Ipv6Addr>().unwrap();
+    let middle = Ipv6Addr::from_bits(start.to_bits() + 1);
+    let end = Ipv6Addr::from_bits(start.to_bits() + 2);
+    let max = Ipv6Addr::from_bits(u128::MAX);
+    let v6 = [
+        Ipv6CityRange::new(Ipv6Addr::UNSPECIFIED, Ipv6Addr::UNSPECIFIED, 1),
+        Ipv6CityRange::new(start, end, 0),
+        Ipv6CityRange::new(max, max, 1),
+    ];
+    for only_v6 in [false, true] {
+        if only_v6 {
+            db.ranges.clear();
+            db.range_count = 0;
+        }
+        let flat = db.encode_lz4_with_ipv6(&zones, &v6).unwrap();
+        let (unpacked, names, ranges) = PackedIpCityDb::decode_lz4_with_ipv6(&flat).unwrap();
+        assert_eq!(ranges, v6);
+        let paged = PagedPackedIpCityDb::from_flat(&unpacked, 1)
+            .unwrap()
+            .encode_bytes_with_ipv6(&names, &ranges)
+            .unwrap();
+        assert!(PackedIpCityDb::decode_lz4_with_zones(&flat).is_err());
+        assert!(PagedPackedIpCityDb::decode_bytes_with_zones(&paged).is_err());
+        let path = unique_path("ipv6-paged.bin");
+        fs::write(&path, &paged).unwrap();
+        // SAFETY: This test owns the file and leaves its contents unchanged until readers drop.
+        let mapped = unsafe { GeoIpResolver::from_paged_packed_mmap_file(&path) }.unwrap();
+        for resolver in [
+            GeoIpResolver::from_flat_packed_bytes(&flat).unwrap(),
+            GeoIpResolver::from_paged_packed_bytes(&paged).unwrap(),
+            mapped,
+        ] {
+            for addr in [start, middle, end] {
+                let result = resolver.lookup_ip_with_zone(addr.into()).unwrap().unwrap();
+                assert_eq!(result.fix.city_name.as_deref(), Some("Paris"));
+                assert_eq!(result.time_zone.as_deref(), Some("Europe/Paris"));
+                assert_eq!(Some(result.fix), resolver.lookup_ip(addr.into()).unwrap());
+            }
+            for addr in [Ipv6Addr::UNSPECIFIED, max] {
+                let result = resolver.lookup_ip_with_zone(addr.into()).unwrap().unwrap();
+                assert_eq!(result.fix.city_name.as_deref(), Some("Lyon"));
+                assert_eq!(result.time_zone, None);
+            }
+            for gap in [start.to_bits() - 1, end.to_bits() + 1, 1, u128::MAX - 1] {
+                assert!(
+                    resolver
+                        .lookup_ip(Ipv6Addr::from_bits(gap).into())
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            assert_eq!(
+                resolver.lookup_ip([1, 0, 0, 42].into()).unwrap().is_some(),
+                !only_v6
+            );
+        }
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn corrupt_ipv6_city_id_is_rejected_when_opening_any_reader() {
+    let db = sample_db();
+    let zones = CityTimeZones::default();
+    let ranges = [Ipv6CityRange::new(
+        Ipv6Addr::LOCALHOST,
+        Ipv6Addr::LOCALHOST,
+        0,
+    )];
+    let mut flat = db.encode_lz4_with_ipv6(&zones, &ranges).unwrap();
+    let mut paged = PagedPackedIpCityDb::from_flat(&db, 1)
+        .unwrap()
+        .encode_bytes_with_ipv6(&zones, &ranges)
+        .unwrap();
+    for bytes in [&mut flat, &mut paged] {
+        // The v1 IPv6 envelope has a 16-byte header and two 16-byte endpoints before the city ID.
+        bytes[48..52].copy_from_slice(&db.city_count.to_le_bytes());
+    }
+    assert!(GeoIpResolver::from_flat_packed_bytes(&flat).is_err());
+    assert!(GeoIpResolver::from_paged_packed_bytes(&paged).is_err());
+    let path = unique_path("invalid-ipv6-city.bin");
+    fs::write(&path, paged).unwrap();
+    // SAFETY: The test owns the file and never changes its contents while mapped.
+    assert!(unsafe { GeoIpResolver::from_paged_packed_mmap_file(&path) }.is_err());
+    fs::remove_file(path).unwrap();
+}
+
+#[cfg(feature = "build")]
+#[test]
+fn command_line_builders_and_lookups_preserve_both_city_feeds() {
+    use std::process::Command;
+
+    let dir = unique_path("dual-stack-cli");
+    fs::create_dir(&dir).unwrap();
+    let run = |bin: &str, args: &[&str]| {
+        let result = Command::new(bin)
+            .current_dir(&dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+    fs::write(dir.join("cities.tsv"), "Dubai\t25.2\t55.3\tAE\n").unwrap();
+    for (csv, json, start, end) in [
+        ("v4.csv", "v4.json", "192.0.2.1", "192.0.2.3"),
+        ("v6.csv", "v6.json", "2001:db8::1", "2001:db8::3"),
+    ] {
+        fs::write(
+            dir.join(csv),
+            format!("{start},{end},AE,,,Dubai,,25.2,55.3,Asia/Dubai\n"),
+        )
+        .unwrap();
+        run(
+            env!("CARGO_BIN_EXE_build_ip_city_json"),
+            &[
+                "--ip-city-csv",
+                csv,
+                "--cities-tsv",
+                "cities.tsv",
+                "--output-json",
+                json,
+            ],
+        );
+    }
+    run(
+        env!("CARGO_BIN_EXE_build_ip_city_pack"),
+        &[
+            "--input-json",
+            "v4.json",
+            "--input-json",
+            "v6.json",
+            "--output-lz4",
+            "flat.lz4",
+        ],
+    );
+    run(
+        env!("CARGO_BIN_EXE_build_ip_city_pack_paged"),
+        &["--input-lz4", "flat.lz4", "--output-bin", "paged.bin"],
+    );
+    for (bin, flag, file) in [
+        (
+            env!("CARGO_BIN_EXE_lookup_ip_city_pack"),
+            "--input-lz4",
+            "flat.lz4",
+        ),
+        (
+            env!("CARGO_BIN_EXE_lookup_ip_city_pack_paged"),
+            "--input-bin",
+            "paged.bin",
+        ),
+    ] {
+        for (ip, start, end) in [
+            ("192.0.2.2", "192.0.2.1", "192.0.2.3"),
+            ("2001:db8::2", "2001:db8::1", "2001:db8::3"),
+        ] {
+            let output = run(bin, &[flag, file, "--ip", ip]);
+            let found: serde_json::Value = serde_json::from_slice(&output).unwrap();
+            assert_eq!(found["city_id"], 0);
+            assert_eq!(found["city_name"], "Dubai");
+            assert_eq!(found["country_code"], "AE");
+            assert_eq!(found["time_zone"], "Asia/Dubai");
+            assert_eq!(found["range_start"], start);
+            assert_eq!(found["range_end"], end);
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
 }

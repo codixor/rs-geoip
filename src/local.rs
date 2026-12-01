@@ -183,17 +183,13 @@ impl GeoIpResolver {
 
     /// Resolves an IP address through the local packed fallback.
     ///
-    /// IPv6 currently returns `Ok(None)` because the current imported dataset is
-    /// IPv4-only.
+    /// Searches the index for the supplied address family. Missing ranges return `Ok(None)`.
     ///
     /// # Errors
     ///
     /// Returns [`GeoIpError`] when the packed reader fails.
     pub fn lookup_ip(&self, ip: IpAddr) -> Result<Option<GeoFix>, GeoIpError> {
-        match ip {
-            IpAddr::V4(ip) => self.lookup_ipv4(ip),
-            IpAddr::V6(_) => Ok(None),
-        }
+        Ok(self.lookup_details(ip)?.map(|(fix, _)| fix))
     }
 
     /// Resolves an IPv4 address through the local packed fallback.
@@ -202,31 +198,25 @@ impl GeoIpResolver {
     ///
     /// Returns [`GeoIpError`] when the packed reader fails.
     pub fn lookup_ipv4(&self, ip: Ipv4Addr) -> Result<Option<GeoFix>, GeoIpError> {
-        Ok(self.lookup_ipv4_details(ip)?.map(|(fix, _)| fix))
+        self.lookup_ip(ip.into())
     }
 
     /// Look up the approximate city and its source-supplied time zone in one pass.
-    /// IPv6 addresses have no city match in the IPv4 city packs.
+    /// IPv6 needs an IPv6 range in the loaded city pack.
     ///
     /// # Errors
     /// Returns an error if the location coordinates are invalid.
     pub fn lookup_ip_with_zone(&self, ip: IpAddr) -> Result<Option<GeoFixWithZone>, GeoIpError> {
-        let IpAddr::V4(ip) = ip else { return Ok(None) };
-        Ok(self
-            .lookup_ipv4_details(ip)?
-            .map(|(fix, zone)| GeoFixWithZone {
-                fix,
-                time_zone: zone.map(str::to_owned),
-            }))
+        Ok(self.lookup_details(ip)?.map(|(fix, zone)| GeoFixWithZone {
+            fix,
+            time_zone: zone.map(str::to_owned),
+        }))
     }
 
-    fn lookup_ipv4_details(
-        &self,
-        ip: Ipv4Addr,
-    ) -> Result<Option<(GeoFix, Option<&str>)>, GeoIpError> {
+    fn lookup_details(&self, ip: IpAddr) -> Result<Option<(GeoFix, Option<&str>)>, GeoIpError> {
         match &self.inner {
             GeoIpResolverInner::Flat(lookup) => lookup
-                .find_ipv4(ip)
+                .find_ip(ip)
                 .map(|m| {
                     Ok((
                         fix_from_city(m.city, GeoSource::PackedLz4)?,
@@ -235,7 +225,7 @@ impl GeoIpResolver {
                 })
                 .transpose(),
             GeoIpResolverInner::Paged(lookup) => lookup
-                .find_ipv4(ip)
+                .find_ip(ip)
                 .map(|m| {
                     Ok((
                         fix_from_city(m.city(), GeoSource::PackedPaged)?,
@@ -245,7 +235,7 @@ impl GeoIpResolver {
                 .transpose(),
             #[cfg(not(target_arch = "wasm32"))]
             GeoIpResolverInner::PagedMmap(lookup) => lookup
-                .find_ipv4(ip)
+                .find_ip(ip)
                 .map(|m| {
                     Ok((
                         fix_from_city(m.city(), GeoSource::PackedPagedMmap)?,

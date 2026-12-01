@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Build and query IPv4 and IPv6 city ranges in flat, paged, and mapped packs.
+  Both families share city coordinates and optional time zones. Older IPv4-only
+  packs remain readable.
+
 ## 0.3.0
 
 - City packs preserve optional source time zones in flat, paged and mmap lookups.
