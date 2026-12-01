@@ -18,9 +18,9 @@ pub use builtin::{builtin_flat_packed_bytes, builtin_paged_packed_bytes};
 pub use error::GeoIpError;
 #[cfg(feature = "city")]
 pub use local::{
-    AccuracyKind, GeoFix, GeoIpFormat, GeoIpResolver, GeoSource, lookup_ip_in_builtin_flat_packed,
-    lookup_ip_in_builtin_paged_packed, lookup_ip_in_flat_packed_bytes,
-    lookup_ip_in_paged_packed_bytes,
+    AccuracyKind, GeoFix, GeoFixWithZone, GeoIpFormat, GeoIpResolver, GeoSource,
+    lookup_ip_in_builtin_flat_packed, lookup_ip_in_builtin_paged_packed,
+    lookup_ip_in_flat_packed_bytes, lookup_ip_in_paged_packed_bytes,
 };
 #[cfg(all(feature = "city", not(target_arch = "wasm32")))]
 pub use local::{

@@ -202,6 +202,7 @@ struct IpCityHeaderIndexes {
     city: usize,
     latitude: usize,
     longitude: usize,
+    timezone: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -221,6 +222,8 @@ impl IpCityHeaderIndexes {
             city: required_header(headers, "city")?,
             latitude: required_header(headers, "latitude")?,
             longitude: required_header(headers, "longitude")?,
+            timezone: optional_header(headers, "timezone")
+                .or_else(|| optional_header(headers, "time_zone")),
         })
     }
 
@@ -242,12 +245,15 @@ impl IpCityHeaderIndexes {
             city: 5,
             latitude: 7,
             longitude: 8,
+            timezone: (row.len() > 9).then_some(9),
         })
     }
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 struct OutputRecord {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timezone: Option<String>,
     ip_range_start: String,
     ip_range_end: String,
     city_name: String,
@@ -565,6 +571,12 @@ fn stream_merged_json(
 
         let merged = merge_row(
             MergeInput {
+                timezone: layout
+                    .indexes
+                    .timezone
+                    .and_then(|i| row.get(i))
+                    .map(str::trim)
+                    .filter(|tz| !tz.is_empty()),
                 ip_range_start,
                 ip_range_end,
                 country_code,
@@ -628,6 +640,7 @@ struct MergeResult {
 
 #[derive(Clone, Copy)]
 struct MergeInput<'a> {
+    timezone: Option<&'a str>,
     ip_range_start: &'a str,
     ip_range_end: &'a str,
     country_code: &'a str,
@@ -652,6 +665,7 @@ fn merge_row(input: MergeInput<'_>, city_candidates: &LoadedCityCandidates) -> M
         {
             return MergeResult {
                 record: OutputRecord {
+                    timezone: input.timezone.map(str::to_owned),
                     ip_range_start: input.ip_range_start.to_string(),
                     ip_range_end: input.ip_range_end.to_string(),
                     city_name: best.city_name.clone(),
@@ -668,6 +682,7 @@ fn merge_row(input: MergeInput<'_>, city_candidates: &LoadedCityCandidates) -> M
         let best = choose_nearest(input.ip_latitude, input.ip_longitude, candidates);
         return MergeResult {
             record: OutputRecord {
+                timezone: input.timezone.map(str::to_owned),
                 ip_range_start: input.ip_range_start.to_string(),
                 ip_range_end: input.ip_range_end.to_string(),
                 city_name: best.city_name.clone(),
@@ -693,6 +708,7 @@ fn merge_row(input: MergeInput<'_>, city_candidates: &LoadedCityCandidates) -> M
     {
         return MergeResult {
             record: OutputRecord {
+                timezone: input.timezone.map(str::to_owned),
                 ip_range_start: input.ip_range_start.to_string(),
                 ip_range_end: input.ip_range_end.to_string(),
                 city_name: best.city_name.clone(),
@@ -708,6 +724,7 @@ fn merge_row(input: MergeInput<'_>, city_candidates: &LoadedCityCandidates) -> M
 
     MergeResult {
         record: OutputRecord {
+            timezone: input.timezone.map(str::to_owned),
             ip_range_start: input.ip_range_start.to_string(),
             ip_range_end: input.ip_range_end.to_string(),
             city_name: input.ip_city_name.trim().to_string(),
@@ -1080,6 +1097,7 @@ Austin\t30.2711\t-97.7437\tUS\n";
             merged,
             vec![
                 OutputRecord {
+                    timezone: Some("Europe/Paris".to_string()),
                     ip_range_start: "1.0.0.0".to_string(),
                     ip_range_end: "1.0.0.255".to_string(),
                     city_name: "Paris".to_string(),
@@ -1088,6 +1106,7 @@ Austin\t30.2711\t-97.7437\tUS\n";
                     longitude: 2.3522,
                 },
                 OutputRecord {
+                    timezone: Some("America/Chicago".to_string()),
                     ip_range_start: "2.0.0.0".to_string(),
                     ip_range_end: "2.0.0.255".to_string(),
                     city_name: "Austin".to_string(),
@@ -1186,6 +1205,16 @@ ip_range_start,ip_range_end,country_code,state1,state2,city,postcode,latitude,lo
     }
 
     #[test]
+    fn missing_timezone_column_remains_absent_in_json() {
+        let csv = b"ip_range_start,ip_range_end,country_code,state1,state2,city,postcode,latitude,longitude\n192.0.2.1,192.0.2.1,AE,,,Dubai,,25.2,55.3\n";
+        let mut output = Vec::new();
+        stream_merged_json(&csv[..], &LoadedCityCandidates::default(), &mut output).unwrap();
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(&output).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].get("timezone").is_none());
+    }
+
+    #[test]
     fn headerless_geolite2_rows_are_merged() {
         let ip_csv = "\
 1.0.1.0,1.0.3.255,FR,,,Paris,,48.8570,2.3500,Europe/Paris\n\
@@ -1207,6 +1236,8 @@ Austin\t30.2711\t-97.7437\tUS\n";
         assert_eq!(stats.proximity_city_rows, 0);
         assert_eq!(merged[0].city_name, "Paris");
         assert_eq!(merged[1].city_name, "Austin");
+        assert_eq!(merged[0].timezone.as_deref(), Some("Europe/Paris"));
+        assert_eq!(merged[1].timezone.as_deref(), Some("America/Chicago"));
     }
 
     #[test]

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+- City packs preserve optional source time zones in flat, paged and mmap lookups.
+- `GeoIpResolver::lookup_ip_with_zone` returns the location and its optional zone. Older city packs remain readable.
+
 ## 0.2.0
 
 - The standalone package is named `rs-geoip`. Rust code imports it as `rs_geoip`.

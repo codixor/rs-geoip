@@ -8,9 +8,9 @@ type DynError = Box<dyn Error + Send + Sync + 'static>;
 
 fn main() -> Result<(), DynError> {
     let args = Args::parse(std::env::args().skip(1))?;
-    let flat = PackedIpCityDb::decode_lz4(&std::fs::read(&args.input_lz4)?)?;
+    let (flat, zones) = PackedIpCityDb::decode_lz4_with_zones(&std::fs::read(&args.input_lz4)?)?;
     let paged = PagedPackedIpCityDb::from_flat(&flat, args.block_size)?;
-    let bytes = paged.encode_bytes()?;
+    let bytes = paged.encode_bytes_with_zones(&zones)?;
 
     let mut writer = BufWriter::new(File::create(&args.output_bin)?);
     writer.write_all(&bytes)?;
