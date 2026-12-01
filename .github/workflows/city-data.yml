@@ -1,0 +1,58 @@
+name: Refresh city database
+run-name: city-ip62-${{ inputs.ipv4 }}-${{ inputs.ipv6 }}
+on:
+  workflow_dispatch:
+    inputs:
+      ipv4:
+        description: SHA-256 of dbip-city-ipv4.csv.gz
+        required: true
+        type: string
+      ipv6:
+        description: SHA-256 of dbip-city-ipv6.csv.gz
+        required: true
+        type: string
+
+permissions: {}
+concurrency:
+  group: city-data-publication
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    env:
+      IPV4: ${{ inputs.ipv4 }}
+      IPV6: ${{ inputs.ipv6 }}
+      WORK: ${{ github.workspace }}/target/city-refresh
+      CARGO_BUILD_JOBS: 2
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/city-refresh/refresh.py plan "$WORK"
+      - if: steps.plan.outputs.run == 'true'
+        name: Fetch and verify source snapshots
+        run: python3 scripts/city-refresh/refresh.py fetch "$WORK"
+      - if: steps.plan.outputs.run == 'true'
+        name: Install the build tools
+        run: |
+          python3 -m venv "$WORK/venv"
+          "$WORK/venv/bin/pip" install --only-binary=:all: -r scripts/city-refresh/requirements.txt
+          cargo build --locked --release --features city,build --bin build_ip_city_pack
+          cargo build --locked --release --manifest-path tools/city-refresh/Cargo.toml
+      - if: steps.plan.outputs.run == 'true'
+        name: Build and verify both address families and time zones
+        run: '"$WORK/venv/bin/python" scripts/city-refresh/build.py "$WORK" target/release'
+      - if: steps.plan.outputs.run == 'true'
+        name: Apply download size gate and record the result
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/city-refresh/refresh.py publish "$WORK"

@@ -1,0 +1,24 @@
+rs-geoip compact city database
+
+IP Geolocation by DB-IP (https://db-ip.com/) and the GeoNames geographical
+database (https://www.geonames.org/), licensed under Creative Commons Attribution
+4.0 International (https://creativecommons.org/licenses/by/4.0/). DB-IP requests
+a link to https://db-ip.com/ on web pages displaying or using results.
+
+Codixor converts the IPv4 and IPv6 city ranges to IP62, merges adjacent ranges
+with matching city data, and fills missing time zones from nearby matching
+GeoNames cities and from timezone-boundary-builder 2026f land/ocean polygons.
+The boundary data is by Evan Siroky and contributors
+(https://github.com/evansiroky/timezone-boundary-builder) and OpenStreetMap
+contributors (https://www.openstreetmap.org/copyright). The boundary-derived
+database and database rights in the enriched compilation are offered under
+the Open Database License 1.0 (https://opendatacommons.org/licenses/odbl/1-0/).
+Pre-existing contents retain their respective terms. The IANA time-zone
+database supplied the zone.tab country mapping (https://www.iana.org/time-zones).
+
+Exact input identifiers and checksums accompany this release in city-pack-manifest.json.
+Machine-readable polygon-derived additions are in zone-changes.tsv.gz, and
+overlap choices in zone-decisions.json. In the Xinjiang dual-clock region the
+fallback selects Beijing time when existing city records at the same coordinates
+cannot resolve the ambiguity. Source and rebuild code are available in the
+codixor/rs-geoip commit named by the data-release tag.
