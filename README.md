@@ -72,20 +72,38 @@ If you used the former `rs-geo-ip` workspace crate, change the dependency to `rs
 rs-geoip = { version = "0.3.0", default-features = false, features = ["city"] }
 ```
 
-`GeoIpResolver::from_flat_packed_file` opens a compressed flat pack. `GeoIpResolver::from_paged_packed_file` opens a paged pack and decodes city blocks on demand. These packs cover IPv4. Supply packs you built locally. The optional `builtin` feature can embed `ip-city-packed.lz4` and `ip-city-packed-paged.bin` when present in the crate's source directory at build time. A missing pack yields `GeoIpError::BuiltinPackUnavailable` when its resolver is requested.
+`GeoIpResolver::from_flat_packed_file` opens a compressed flat pack. `GeoIpResolver::from_paged_packed_file` opens a paged pack and decodes city blocks on demand. The 0.3.0 release reads IPv4 city ranges. The development version also reads IPv6 city ranges. Supply packs you built locally. The optional `builtin` feature can embed `ip-city-packed.lz4` and `ip-city-packed-paged.bin` when present in the crate's source directory at build time. A missing pack yields `GeoIpError::BuiltinPackUnavailable` when its resolver is requested.
 
 Use `resolver.lookup_ip_with_zone(ip)?` to read the same approximate `GeoFix`
 and a source-supplied `Option<String>` time-zone ID such as `Asia/Dubai`.
 The importer accepts a named `timezone` or `time_zone` column and an optional
-tenth column in the supported headerless city CSV. An old pack or a blank
-field returns a matched city with `time_zone: None`. An IPv6 address or a
-missing city range returns no city match. Resolve the name against your
-application's IANA database and handle unknown names there.
+tenth column in the supported headerless city CSV. A pack without zone metadata still returns the matched city.
+A missing range returns
+no city match. Resolve zone names against your application's IANA database.
 
-The flat and paged writers use a versioned metadata prefix when zones are
-present. Each distinct name is stored once and each city references its name
-by index. When converting packs in code, use `decode_lz4_with_zones` and
-`encode_bytes_with_zones` to keep the table, as the bundled builders do.
+### Build a city pack for both address families
+
+From the development checkout, import the IPv4 and IPv6 city CSVs separately with
+`build_ip_city_json`. Give both resulting files to the flat pack builder. One
+mixed-family JSON input or a single-family input works too. Each family's ranges
+must be sorted and non-overlapping across inputs. For example:
+
+```sh
+cargo run --features city,build --bin build_ip_city_pack -- \
+  --input-json city-v4.json --input-json city-v6.json --output-lz4 city.lz4
+cargo run --features city,build --bin build_ip_city_pack_paged -- \
+  --input-lz4 city.lz4 --output-bin city.paged.bin
+cargo run --features city,build --bin lookup_ip_city_pack_paged -- \
+  --input-bin city.paged.bin --ip 2001:db8::1
+```
+
+Replace the documentation address with one covered by your data. Both
+`lookup_ip` and `lookup_ip_with_zone` search the supplied address family.
+IPv4 and IPv6 ranges share the same city IDs and zone names. The mmap reader
+searches the IPv6 index directly in the file. Existing IPv4-only packs still
+open, including those without time zones. For dual-stack packs, use the new
+reader. When converting in code, pair `decode_lz4_with_ipv6` with
+`encode_bytes_with_ipv6` to preserve both address families and their zones.
 
 | Feature | Enables |
 | --- | --- |

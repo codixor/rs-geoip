@@ -8,20 +8,22 @@ type DynError = Box<dyn Error + Send + Sync + 'static>;
 
 fn main() -> Result<(), DynError> {
     let args = Args::parse(std::env::args().skip(1))?;
-    let (flat, zones) = PackedIpCityDb::decode_lz4_with_zones(&std::fs::read(&args.input_lz4)?)?;
+    let (flat, zones, ipv6) =
+        PackedIpCityDb::decode_lz4_with_ipv6(&std::fs::read(&args.input_lz4)?)?;
     let paged = PagedPackedIpCityDb::from_flat(&flat, args.block_size)?;
-    let bytes = paged.encode_bytes_with_zones(&zones)?;
+    let bytes = paged.encode_bytes_with_ipv6(&zones, &ipv6)?;
 
     let mut writer = BufWriter::new(File::create(&args.output_bin)?);
     writer.write_all(&bytes)?;
     writer.flush()?;
 
     eprintln!(
-        "built paged pack {} -> {} (cities={}, ranges={}, blocks={}, block_size={}, bytes={})",
+        "built paged pack {} -> {} (cities={}, ipv4_ranges={}, ipv6_ranges={}, blocks={}, block_size={}, bytes={})",
         args.input_lz4.display(),
         args.output_bin.display(),
         paged.city_count,
         paged.range_count,
+        ipv6.len(),
         paged.block_count,
         paged.block_size,
         bytes.len()
