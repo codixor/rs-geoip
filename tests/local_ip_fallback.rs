@@ -307,6 +307,18 @@ fn zone_aware_lookup_matches_all_readers_and_legacy_packs() {
             mapped,
         ] {
             let result = resolver.lookup_ip_with_zone(ip).unwrap().unwrap();
+            let mapped_ip = "::ffff:1.0.0.42".parse().unwrap();
+            assert_eq!(
+                resolver.lookup_ip_with_zone(mapped_ip).unwrap().as_ref(),
+                Some(&result)
+            );
+            assert_eq!(
+                resolver.lookup_ip(mapped_ip).unwrap().as_ref(),
+                Some(&result.fix)
+            );
+            for miss in ["::ffff:192.0.2.9", "::1.0.0.42", "64:ff9b::100:2a"] {
+                assert!(resolver.lookup_ip(miss.parse().unwrap()).unwrap().is_none());
+            }
             assert_eq!(result.time_zone.as_deref(), zoned.then_some("Europe/Paris"));
             assert_eq!(Some(result.fix), resolver.lookup_ip(ip).unwrap());
             assert_eq!(
@@ -383,9 +395,13 @@ fn ipv6_ranges_share_city_ids_and_zones_across_all_readers() {
                         .is_none()
                 );
             }
+            let v4 = resolver.lookup_ip([1, 0, 0, 42].into()).unwrap();
+            assert_eq!(v4.is_some(), !only_v6);
             assert_eq!(
-                resolver.lookup_ip([1, 0, 0, 42].into()).unwrap().is_some(),
-                !only_v6
+                resolver
+                    .lookup_ip("::ffff:1.0.0.42".parse().unwrap())
+                    .unwrap(),
+                v4
             );
         }
         fs::remove_file(path).unwrap();
