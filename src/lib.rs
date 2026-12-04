@@ -11,6 +11,8 @@ mod error;
 pub mod ip_city_pack;
 #[cfg(feature = "city")]
 mod local;
+#[cfg(feature = "city-review")]
+pub mod review;
 
 #[cfg(feature = "city")]
 pub use builtin::{builtin_flat_packed_bytes, builtin_paged_packed_bytes};

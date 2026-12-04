@@ -148,6 +148,28 @@ fn bench_hot_lookup(c: &mut Criterion) {
     let mut group = c.benchmark_group("ip_city/hot_lookup");
     group.throughput(Throughput::Elements(samples.len() as u64));
 
+    #[cfg(feature = "city-review")]
+    {
+        use rs_geoip::review::{CorrectionBook, ReviewedLookup, fingerprint};
+        let bytes = std::fs::read(&paged_path).expect("read paged pack");
+        let book = CorrectionBook {
+            version: 1,
+            pack_sha256: fingerprint(&bytes),
+            rules: Vec::new(),
+        };
+        let view = ReviewedLookup::open(&bytes, &book, |_, _, _| None).expect("open review");
+        group.bench_with_input(
+            BenchmarkId::new("review_owned_empty_book", samples.len()),
+            &samples,
+            |b, ips| {
+                b.iter(|| {
+                    for &ip in ips {
+                        black_box(view.lookup(IpAddr::V4(ip)));
+                    }
+                });
+            },
+        );
+    }
     group.bench_with_input(
         BenchmarkId::new("mmdb", samples.len()),
         &samples,
