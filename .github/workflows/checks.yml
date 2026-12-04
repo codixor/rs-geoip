@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        features: [country, city, "country,build", "city,build", builtin, native-tools]
+        features: [country, city, "country,build", "city,build", builtin, native-tools, city-review]
     env:
       FEATURES: ${{ matrix.features }}
     steps:
@@ -23,6 +23,13 @@ jobs:
           persist-credentials: false
       - run: cargo fmt --all --check
       - run: bash scripts/feature-matrix.sh "$FEATURES"
+      - name: Exercise combined features and documentation
+        if: matrix.features == 'city-review'
+        run: |
+          python3 -m unittest discover -s scripts/city-refresh -p test_review_places.py
+          cargo clippy --locked --all-features --all-targets -- -D warnings
+          cargo test --locked --all-features
+          RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps
       - name: Check the completed-download installer
         if: matrix.features == 'city,build'
         run: bash scripts/feature-matrix.sh "city-install,build"

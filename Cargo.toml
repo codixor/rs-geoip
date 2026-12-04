@@ -23,12 +23,14 @@ city = [
     "dep:parking_lot", "dep:rkyv", "dep:rs-mmap", "dep:serde", "dep:serde_json",
     "dep:thiserror", "dep:zerocopy",
 ]
+city-review = ["city", "dep:sha2", "serde_json/float_roundtrip"]
 city-install = ["city", "dep:tempfile", "dep:zstd"]
 builtin = ["city"]
 build = ["country", "dep:csv"]
 native-tools = ["city", "build", "dep:criterion", "dep:maxminddb", "dep:reqwest", "dep:tokio"]
 
 [dependencies]
+sha2 = { version = "0.11.3", optional = true }
 flate2 = { version = "1.1.9", optional = true }
 csv = { version = "1", optional = true }
 bytemuck = { version = "1.25.0", default-features = false, features = ["derive"], optional = true }
@@ -123,3 +125,8 @@ inherits = "release"
 debug = "line-tables-only"
 strip = "none"
 split-debuginfo = "packed"
+
+[[bin]]
+name = "audit_ip_city_pack"
+path = "src/bin/audit_ip_city_pack.rs"
+required-features = ["city-review"]

@@ -120,7 +120,37 @@ fn bench_open_and_single_lookup(c: &mut Criterion) {
     group.finish();
 }
 
+#[cfg(feature = "city-review")]
+fn bench_review(c: &mut Criterion) {
+    use rs_geoip::review::{CorrectionBook, ReviewedLookup, fingerprint};
+    let samples = sample_ips();
+    let mut group = c.benchmark_group("ip_city/review");
+    group.throughput(Throughput::Elements(samples.len() as u64));
+    let bytes = std::fs::read(paged_path()).expect("read paged pack");
+    let book = CorrectionBook {
+        version: 1,
+        pack_sha256: fingerprint(&bytes),
+        rules: Vec::new(),
+    };
+    let view = ReviewedLookup::open(&bytes, &book, |_, _, _| None).expect("open review");
+    group.bench_with_input(
+        BenchmarkId::new("review_owned_empty_book", samples.len()),
+        &samples,
+        |b, ips| {
+            b.iter(|| {
+                for &ip in ips {
+                    black_box(view.lookup(IpAddr::V4(ip)));
+                }
+            });
+        },
+    );
+
+    group.finish();
+}
+
 fn bench_hot_lookup(c: &mut Criterion) {
+    #[cfg(feature = "city-review")]
+    bench_review(c);
     let mmdb_reader = Reader::open_readfile(mmdb_path()).expect("open mmdb");
     let packed_lookup = PackedIpCityLookup::from_lz4_file(packed_path()).expect("open packed");
     let paged_path = paged_path();

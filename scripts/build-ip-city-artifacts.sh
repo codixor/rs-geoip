@@ -18,3 +18,8 @@ CARGO="${CARGO:-cargo}"
   --input-lz4 "$OUTPUT_LZ4" \
   --output-bin "$OUTPUT_BIN" \
   --block-size "$BLOCK_SIZE"
+
+# Optional independent geography review. Install only a complete report.
+if [[ -n "${CITY_EVIDENCE_BIN:-}${BOUNDARY_PACK:-}${ZONE_CHANGES:-}" ]]; then
+  bash "$ROOT/scripts/audit-city.sh" "$OUTPUT_BIN"
+fi
