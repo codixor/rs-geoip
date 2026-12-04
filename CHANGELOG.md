@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.1
 
 - Resolve IPv4-mapped IPv6 city queries through the IPv4 ranges in flat, paged and memory-mapped readers. Existing packs need no rebuild.
 

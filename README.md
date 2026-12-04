@@ -1,14 +1,14 @@
 # rs-geoip
 
-Look up the country of an IPv4 or IPv6 address offline. The default reader uses only the Rust standard library. It loads and validates the table once, then searches immutable arrays without allocating or locking. Missing ranges return `None`. An IPv4-mapped IPv6 address uses the IPv4 table. Version 0.6.0 requires Rust 1.100 or newer.
-[crates.io](https://crates.io/crates/rs-geoip/0.6.0) · [API reference](https://docs.rs/rs-geoip/0.6.0/rs_geoip/)
+Look up the country of an IPv4 or IPv6 address offline. The default reader uses only the Rust standard library. It loads and validates the table once, then searches immutable arrays without allocating or locking. Missing ranges return `None`. An IPv4-mapped IPv6 address uses the IPv4 table. Version 0.6.1 requires Rust 1.100 or newer.
+[crates.io](https://crates.io/crates/rs-geoip/0.6.1) · [API reference](https://docs.rs/rs-geoip/0.6.1/rs_geoip/)
 
 ## Build a country database
 
 The crate ships without a database. Install the CLI to create `country.bin` and check it before loading it in your application.
 
 ```sh
-cargo install rs-geoip --version 0.6.0 --locked --features build --bin rs-geo-country-build
+cargo install rs-geoip --version 0.6.1 --locked --features build --bin rs-geo-country-build
 ```
 
 Download the numeric IPv4 and IPv6 CSVs and build the database locally. The default source prioritizes the end user's country. Its maintainers publish daily updates. [Dataset and licence](https://github.com/sapics/ip-location-db#country)
@@ -33,7 +33,7 @@ bash scripts/update-country-db.sh \
 
 ```toml
 [dependencies]
-rs-geoip = "0.6.0"
+rs-geoip = "0.6.1"
 ```
 
 ```rust
@@ -69,10 +69,10 @@ If you used the former `rs-geo-ip` workspace crate, change the dependency to `rs
 
 ```toml
 [dependencies]
-rs-geoip = { version = "0.6.0", default-features = false, features = ["city"] }
+rs-geoip = { version = "0.6.1", default-features = false, features = ["city"] }
 ```
 
-`GeoIpResolver::from_flat_packed_file` opens a compressed flat pack. `GeoIpResolver::from_paged_packed_file` opens a paged pack and decodes city blocks on demand. Both readers support IPv4 and IPv6. IPv4-mapped IPv6 clients use the IPv4 table and return IPv4 range bounds, just as in the country reader. The [December city snapshot](https://github.com/codixor/rs-geoip/releases/tag/v0.5.0) provides the compact paged download, checksums and data notice. The [December 1 data release](https://github.com/codixor/rs-geoip/releases/tag/city-packs-2026-12-01-r2) also provides the same snapshot in the flat format. The optional `builtin` feature can embed `ip-city-packed.lz4` and `ip-city-packed-paged.bin` when present in the crate's source directory at build time. A missing pack yields `GeoIpError::BuiltinPackUnavailable` when its resolver is requested.
+`GeoIpResolver::from_flat_packed_file` opens a compressed flat pack. `GeoIpResolver::from_paged_packed_file` opens a paged pack and decodes city blocks on demand. Both readers support IPv4 and IPv6. IPv4-mapped IPv6 clients use the IPv4 table and return IPv4 range bounds, just as in the country reader. The [December city snapshot](https://github.com/codixor/rs-geoip/releases/tag/v0.6.1) provides the compact paged download, checksums and data notice. The [December 1 data release](https://github.com/codixor/rs-geoip/releases/tag/city-packs-2026-12-01-r2) also provides the same snapshot in the flat format. The optional `builtin` feature can embed `ip-city-packed.lz4` and `ip-city-packed-paged.bin` when present in the crate's source directory at build time. A missing pack yields `GeoIpError::BuiltinPackUnavailable` when its resolver is requested.
 
 Use `resolver.lookup_ip_with_zone(ip)?` to read the same approximate `GeoFix`
 and a source-supplied `Option<String>` time-zone ID such as `Asia/Dubai`.
@@ -123,7 +123,7 @@ Finish downloading the release archive into the application's database directory
 and verify its release checksum. Pass that app-owned download to the installer:
 
 ```sh
-cargo install rs-geoip --version 0.6.0 --locked --features city-install,build --bin lookup_ip_city_pack_paged
+cargo install rs-geoip --version 0.6.1 --locked --features city-install,build --bin lookup_ip_city_pack_paged
 lookup_ip_city_pack_paged --install-zst ip-city-packed-paged.bin.zst
 ```
 
@@ -179,4 +179,4 @@ Each rule requires exact inclusive IP endpoints, the original city, country, coo
 
 On the linked Rust 1.100 Linux x64 run, Criterion sampled 2,048 IPv4 range midpoints with 10 samples per benchmark. Hot paged lookup averaged about 92 ns per address. The optional owned review result with an empty book took about 280 ns. It copies city, country and zone strings. The mmap path took about 31 µs per address on this workload. Paged open plus one lookup took 294 ms. These are host-specific estimates. The MMDB comparator used DB-IP City Lite December 2026 and the flat comparator used the earlier December r2 pack. Their datasets and formats differ. The compact dual-stack pack stays 32,171,364 bytes and its Zstandard download stays 25,329,544 bytes.
 
-The regression fixture adapts IP Geolocation by [DB-IP](https://db-ip.com/) and [GeoNames](https://www.geonames.org/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with [December zone enrichment](https://github.com/codixor/rs-geoip/releases/tag/v0.5.0). Old and reviewed boundary identifiers include © OpenStreetMap contributors under [ODbL](https://opendatacommons.org/licenses/odbl/1-0/). Retain the [boundary data credits](https://github.com/codixor/rs-boundaries/blob/9b3eeae13ec1e61d80918b0fc2c051a1f517373c/DATA-NOTICE.md) when redistributing.
+The regression fixture adapts IP Geolocation by [DB-IP](https://db-ip.com/) and [GeoNames](https://www.geonames.org/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with [December zone enrichment](https://github.com/codixor/rs-geoip/releases/tag/v0.6.1). Old and reviewed boundary identifiers include © OpenStreetMap contributors under [ODbL](https://opendatacommons.org/licenses/odbl/1-0/). Retain the [boundary data credits](https://github.com/codixor/rs-boundaries/blob/9b3eeae13ec1e61d80918b0fc2c051a1f517373c/DATA-NOTICE.md) when redistributing.
