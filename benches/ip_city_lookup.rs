@@ -122,10 +122,10 @@ fn bench_open_and_single_lookup(c: &mut Criterion) {
 
 #[cfg(feature = "city-review")]
 fn bench_review(c: &mut Criterion) {
+    use rs_geoip::review::{CorrectionBook, ReviewedLookup, fingerprint};
     let samples = sample_ips();
     let mut group = c.benchmark_group("ip_city/review");
     group.throughput(Throughput::Elements(samples.len() as u64));
-    use rs_geoip::review::{CorrectionBook, ReviewedLookup, fingerprint};
     let bytes = std::fs::read(paged_path()).expect("read paged pack");
     let book = CorrectionBook {
         version: 1,
