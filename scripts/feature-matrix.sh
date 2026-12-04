@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if [[ $# == 0 ]]; then
-  set -- country city country,build city,build builtin
+  set -- country city country,build city,build builtin city-review native-tools
 fi
 
 for features in "$@"; do

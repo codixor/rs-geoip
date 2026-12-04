@@ -26,6 +26,7 @@ jobs:
       - name: Exercise combined features and documentation
         if: matrix.features == 'city-review'
         run: |
+          python3 -m unittest discover -s scripts/city-refresh -p test_review_places.py
           cargo clippy --locked --all-features --all-targets -- -D warnings
           cargo test --locked --all-features
           RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps

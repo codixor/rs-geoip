@@ -145,3 +145,38 @@ handler. The compact December pack occupies 32,171,364 bytes after installation.
 | `native-tools` | City tools with HTTP input support and the city benchmark |
 
 The crate contains source code only. The code is available under MIT or Apache-2.0. Country and city datasets have their own terms. [Data licences](https://github.com/codixor/rs-geoip/blob/main/LICENSE-DATA.md)
+
+## Optional country and clock review
+
+The `city-review` feature adds offline review tools. Ordinary city lookup, the country-only dependency tree and IP62 bytes remain unchanged. A country match alone cannot validate a city, time zone or individual IP location.
+
+Build the companion rs-boundaries checkout with `cargo build --features geoip --example city_evidence`. Select its reviewed full world pack. From this repository run
+
+```sh
+export CITY_EVIDENCE_BIN=/path/to/rs-boundaries/target/debug/examples/city_evidence
+export BOUNDARY_PACK=/path/to/boundaries.bin
+export ZONE_CHANGES=/path/to/zone-changes.tsv.gz
+bash scripts/audit-city.sh ip-city-packed-paged.bin
+```
+
+These variables also opt the local artifact builder and the dual-stack refresh into review. The refresh uses its own zone log and screens flagged localities against its GeoNames cities500 input. This extra report lists same-country name candidates, the nearest distance and administrative code where available. Ten kilometres is a review threshold. Homonyms, different spellings and missing settlements need human judgement. Both reports stay outside the distributed pack. The hosted publisher remains unchanged until a reviewed boundary tool and pack are provisioned.
+
+The evidence producer emits an ordered row for each city using either address family. Use a trusted producer and verified boundary file. The audit checks the city hash, row order, count, zone changes and consistency of each status. It writes a sparse `.review.jsonl` with input hashes, reasons and a completion record. Consumers must check successful exit, completion and matching hashes. Supply only the complete zone log from the same build. Omit it for unknown provenance. The December log is hash-pinned. Pre-existing means present before enrichment and conveys no independent accuracy guarantee. A coordinate-derived clock cannot corroborate that coordinate.
+
+The [December replay](https://github.com/codixor/rs-boundaries/actions/runs/47377393677) found 562,479 agreements, 46 policy cases, 38 other conflicts and four empty points. The 103 flagged records include 15 agreements with station or ocean clock concerns. Reasons overlap. Thirteen known locality concerns are bound to this snapshot, including offshore Poland and the apparent London/Madison swap. Neither a conflicting polygon nor a plausible alternative city establishes where an address range belongs. No production correction is approved.
+
+### Reviewed corrections
+
+Load an operator-reviewed JSON `review::CorrectionBook` and call `ReviewedLookup::open` with the paged bytes, the book and a trusted point-to-IANA-zone resolver. The current book is intentionally empty.
+
+```json
+{"version":1,"pack_sha256":"55cb01e34f6ec7bc2903fe87e7f881d494373fc4a99604650d1805f20b2ef290","rules":[]}
+```
+
+Each rule requires exact inclusive IP endpoints, the original city, country, coordinates and clock, replacement city/country/coordinates, region evidence and a documented source supporting that interval. The original compact pack omits region. Review the source feed before approval. The caller authenticates the book and verifies the evidence. The resolver receives the new point and country and must return None on uncertainty. The overlay refuses stale, duplicate, partial or unresolved rules as a unit. Lookup returns the original alongside any corrected record and reasons. No writes are made to the pack. Ask users to confirm the locality, clock and authority when they matter.
+
+### Measurements
+
+On the linked Rust 1.100 Linux x64 run, Criterion sampled 2,048 IPv4 range midpoints with 10 samples per benchmark. Hot paged lookup averaged about 92 ns per address. The optional owned review result with an empty book took about 280 ns. It copies city, country and zone strings. The mmap path took about 31 µs per address on this workload. Paged open plus one lookup took 294 ms. These are host-specific estimates. The MMDB comparator used DB-IP City Lite December 2026 and the flat comparator used the earlier December r2 pack. Their datasets and formats differ. The compact dual-stack pack stays 32,171,364 bytes and its Zstandard download stays 25,329,544 bytes.
+
+The regression fixture adapts IP Geolocation by [DB-IP](https://db-ip.com/) and [GeoNames](https://www.geonames.org/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with [December zone enrichment](https://github.com/codixor/rs-geoip/releases/tag/v0.5.0). Old and reviewed boundary identifiers include © OpenStreetMap contributors under [ODbL](https://opendatacommons.org/licenses/odbl/1-0/). Retain the [boundary data credits](https://github.com/codixor/rs-boundaries/blob/feat/coverage-and-confidence/DATA-NOTICE.md) when redistributing.

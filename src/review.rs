@@ -29,6 +29,10 @@ pub struct Correction {
     pub country: String,
     pub latitude: f64,
     pub longitude: f64,
+    /// Verified administrative region or a documented reason it is inapplicable.
+    /// The compact input pack has no region field, so this must be reviewed externally.
+    pub region_evidence: String,
+    /// Source and rationale supporting the country and locality for this interval.
     pub evidence: String,
 }
 
@@ -46,6 +50,7 @@ pub struct CorrectionBook {
 pub struct ReviewedLocation {
     pub original: Location,
     pub corrected: Option<Location>,
+    pub region_evidence: Option<String>,
     pub evidence: Option<String>,
 }
 
@@ -63,7 +68,7 @@ pub enum ReviewError {
 /// Opt-in overlay. Normal lookup and pack bytes stay unchanged.
 pub struct ReviewedLookup {
     lookup: PagedPackedIpCityLookup,
-    corrections: BTreeMap<IpAddr, (Location, String)>,
+    corrections: BTreeMap<IpAddr, (Location, String, String)>,
 }
 
 /// Compute the revision used by evidence streams and correction books.
@@ -119,6 +124,7 @@ impl ReviewedLookup {
                 || end != r.end
                 || original != r.original
                 || corrections.contains_key(&start)
+                || r.region_evidence.trim().is_empty()
                 || r.evidence.trim().is_empty()
                 || r.city.trim().is_empty()
                 || r.country.len() != 2
@@ -138,7 +144,10 @@ impl ReviewedLookup {
                 longitude: r.longitude,
                 zone: Some(zone),
             };
-            corrections.insert(start, (corrected, r.evidence.clone()));
+            corrections.insert(
+                start,
+                (corrected, r.evidence.clone(), r.region_evidence.clone()),
+            );
         }
         Ok(Self {
             lookup,
@@ -154,6 +163,7 @@ impl ReviewedLookup {
         Some(ReviewedLocation {
             original,
             corrected: correction.map(|v| v.0.clone()),
+            region_evidence: correction.map(|v| v.2.clone()),
             evidence: correction.map(|v| v.1.clone()),
         })
     }
@@ -267,11 +277,15 @@ pub fn assess<'a>(
     })
 }
 
+/// Hash of the reviewed December city snapshot.
+pub const DECEMBER_CITY_SHA256: &str =
+    "55cb01e34f6ec7bc2903fe87e7f881d494373fc4a99604650d1805f20b2ef290";
+
 /// Suspect city/coordinate combinations from the December 2026 comparison.
 /// IDs are meaningful only within this exact snapshot. Never auto-correct.
 #[must_use]
 pub fn known_location_mismatch(hash: &str, id: usize) -> bool {
-    hash == "55cb01e34f6ec7bc2903fe87e7f881d494373fc4a99604650d1805f20b2ef290"
+    hash == DECEMBER_CITY_SHA256
         && matches!(
             id,
             99871

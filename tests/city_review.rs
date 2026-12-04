@@ -114,6 +114,7 @@ fn reviewed_intervals_are_exact_and_rezone_both_families() {
         country: "AE".into(),
         latitude: 25.,
         longitude: 55.,
+        region_evidence: "verified synthetic region".into(),
         evidence: "synthetic verified record".into(),
     };
     let mut book = CorrectionBook {
@@ -143,7 +144,7 @@ fn reviewed_intervals_are_exact_and_rezone_both_families() {
         assert_eq!(found.evidence.as_deref(), Some(rule.evidence.as_str()));
     }
     assert!(ReviewedLookup::open(&bytes, &book, |_, _, _| None).is_err());
-    for i in 0..6 {
+    for i in 0..7 {
         let mut bad = book.clone();
         match i {
             0 => bad.version = 2,
@@ -151,6 +152,7 @@ fn reviewed_intervals_are_exact_and_rezone_both_families() {
             2 => bad.rules.push(rule.clone()),
             3 => bad.rules[0].end = "0.0.0.3".parse().unwrap(),
             4 => bad.rules[0].original.zone = None,
+            5 => bad.rules[0].region_evidence.clear(),
             _ => bad.rules[0].latitude = f64::NAN,
         }
         assert!(ReviewedLookup::open(&bytes, &bad, resolve).is_err());

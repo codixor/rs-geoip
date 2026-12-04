@@ -11,7 +11,6 @@ use std::{
     fs,
     io::{self, BufRead, BufReader, Write},
     net::{IpAddr, Ipv4Addr},
-    path::PathBuf,
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -31,9 +30,9 @@ fn representatives(bytes: &[u8]) -> Result<Vec<Option<IpAddr>>> {
     Ok(ips)
 }
 
-fn origins(path: PathBuf) -> Result<BTreeMap<usize, String>> {
+fn origins(bytes: &[u8]) -> Result<BTreeMap<usize, String>> {
     let mut rows = BTreeMap::new();
-    for line in BufReader::new(GzDecoder::new(fs::File::open(path)?)).lines() {
+    for line in BufReader::new(GzDecoder::new(bytes)).lines() {
         let line = line?;
         let (id, zone) = line.split_once('\t').ok_or("invalid zone row")?;
         if zone.is_empty() || rows.insert(id.parse()?, zone.to_owned()).is_some() {
@@ -49,11 +48,21 @@ fn main() -> Result<()> {
         args.next()
             .ok_or("expected city.bin [zone-changes.tsv.gz]")?,
     )?;
-    let mut changes = args.next().map(|p| origins(p.into())).transpose()?;
+    let log = args.next().map(fs::read).transpose()?;
+    let log_hash = log.as_deref().map(fingerprint);
+    let mut changes = log.as_deref().map(origins).transpose()?;
     if args.next().is_some() {
         return Err("unexpected argument".into());
     }
     let hash = fingerprint(&bytes);
+    if hash == rs_geoip::review::DECEMBER_CITY_SHA256
+        && log_hash.as_deref().is_some_and(|h| {
+            h != "ef248dde86f208cb872d131a7902074410c7b26223f19370b46344f26b0fc80c"
+        })
+    {
+        return Err("expected the complete December zone-change log".into());
+    }
+    let refreshed = changes.as_ref().map(BTreeMap::len);
     let ips = representatives(&bytes)?;
     let db = PagedPackedIpCityLookup::from_bytes(&bytes)?;
     let mut lines = io::stdin().lock().lines();
@@ -73,7 +82,7 @@ fn main() -> Result<()> {
     writeln!(
         out,
         "{}",
-        json!({"schema":1,"city_sha256":hash,"boundary_sha256":boundary,"cities":ips.len()})
+        json!({"schema":1,"accuracy":"approximate_ip","zone_changes_sha256":log_hash,"refreshed":refreshed,"city_sha256":hash,"boundary_sha256":boundary,"cities":ips.len()})
     )?;
     let mut totals = BTreeMap::new();
     let mut flagged = 0usize;

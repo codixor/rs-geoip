@@ -23,7 +23,7 @@ city = [
     "dep:parking_lot", "dep:rkyv", "dep:rs-mmap", "dep:serde", "dep:serde_json",
     "dep:thiserror", "dep:zerocopy",
 ]
-city-review = ["city", "dep:sha2"]
+city-review = ["city", "dep:sha2", "serde_json/float_roundtrip"]
 city-install = ["city", "dep:tempfile", "dep:zstd"]
 builtin = ["city"]
 build = ["country", "dep:csv"]
