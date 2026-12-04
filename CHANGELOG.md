@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- Add optional `city-review` for comparing IPv4 and IPv6 city records with independent country boundaries. Audit reports preserve provider labels, clock provenance and input hashes.
+- Screen flagged localities against GeoNames during an opted-in refresh. Apply reviewed corrections only to exact intervals in the matching snapshot, retaining the original record and resolving the replacement clock.
+- Include regression tests for all 99 historical country comparisons. No provider overrides ship enabled.
+- Keep the existing compact city format, country-only defaults and December city snapshot. Existing installations can reuse their files.
+
 ## 0.5.0
 
 - Build compact IP62 city packs for IPv4 and IPv6 while retaining support for earlier paged formats.
