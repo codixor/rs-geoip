@@ -823,7 +823,7 @@ fn ip_range(
     ipv6: impl FnOnce(Ipv6Addr) -> Option<Ipv6CityRange>,
     ipv4: impl FnOnce(u32) -> Option<PackedRangeRecord>,
 ) -> Option<(u32, IpAddr, IpAddr)> {
-    match ip {
+    match ip.to_canonical() {
         IpAddr::V4(addr) => {
             let r = ipv4(u32::from(addr))?;
             Some((
@@ -886,7 +886,7 @@ impl PackedIpCityLookup {
         })
     }
 
-    /// Search the inclusive ranges for this address family.
+    /// Search inclusive ranges. IPv4-mapped IPv6 uses the IPv4 table and returns IPv4 bounds.
     #[must_use]
     pub fn find_ip(&self, ip: IpAddr) -> Option<CityRangeMatch<'_>> {
         let (city_id, range_start, range_end) = ip_range(
@@ -983,7 +983,7 @@ impl PagedPackedIpCityLookup {
         )
     }
 
-    /// Search the inclusive ranges for this address family.
+    /// Search inclusive ranges. IPv4-mapped IPv6 uses the IPv4 table and returns IPv4 bounds.
     #[must_use]
     pub fn find_ip(&self, ip: IpAddr) -> Option<PagedIpCityMatch<IpAddr>> {
         let (city_id, start, end) = ip_range(
@@ -1280,7 +1280,7 @@ impl MmapPagedPackedIpCityLookup {
         )
     }
 
-    /// Search the inclusive ranges for this address family.
+    /// Search inclusive ranges. IPv4-mapped IPv6 uses the IPv4 table and returns IPv4 bounds.
     #[must_use]
     pub fn find_ip(&self, ip: IpAddr) -> Option<PagedIpCityMatch<IpAddr>> {
         let bytes = self.mmap.as_slice();

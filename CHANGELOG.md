@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Resolve IPv4-mapped IPv6 city queries through the IPv4 ranges in flat, paged and memory-mapped readers. Existing packs need no rebuild.
+
 ## 0.6.0
 
 - Add optional `city-review` for comparing IPv4 and IPv6 city records with independent country boundaries. Audit reports preserve provider labels, clock provenance and input hashes.
