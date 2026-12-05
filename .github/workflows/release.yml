@@ -1,73 +1,13 @@
-name: Release
-
+# Keep this workflow ID disabled in GitHub Actions. Re-enabling it also
+# re-enables historical revisions that predate the release source checks.
+# Only verified-release.yml may publish. Never reuse this path.
+name: Retired release workflow
 on:
-  push:
-    tags: ['v*']
-
-permissions:
-  contents: read
-
+  workflow_call:
+permissions: {}
 jobs:
-  checks:
-    uses: ./.github/workflows/checks.yml
-
-  plan:
-    if: github.repository == 'codixor/rs-geoip' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
+  retired:
+    if: false
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      version: ${{ steps.release.outputs.version }}
-      required: ${{ steps.release.outputs.required }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - run: python3 -B scripts/verify_release.py
-      - id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/release.py
-
-  publish:
-    needs: [checks, plan]
-    if: github.repository == 'codixor/rs-geoip' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted && needs.plan.outputs.required == 'true'
-    environment: cratesio
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    concurrency:
-      group: cratesio-rs-geoip-${{ needs.plan.outputs.version }}
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      # Recheck after the environment wait and any other publisher for this version.
-      - run: python3 -B scripts/verify_release.py
-      - id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/release.py
-      - name: Publish the checked-out version
-        if: steps.release.outputs.publish == 'true'
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: |
-          python3 -B scripts/verify_release.py
-          cargo publish --locked --registry crates-io
-      - name: Create the GitHub release
-        if: steps.release.outputs.create_release == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.release.outputs.version }}
-        shell: bash
-        run: |
-          flags=()
-          if [[ "${VERSION%%+*}" == *-* ]]; then flags+=(--prerelease); fi
-          python3 -B scripts/verify_release.py
-          gh release create "v$VERSION" --verify-tag --title "rs-geoip $VERSION" \
-            --notes "[rs-geoip $VERSION on crates.io](https://crates.io/crates/rs-geoip/$VERSION)" \
-            --generate-notes "${flags[@]}"
+      - run: exit 1
