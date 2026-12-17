@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.3
+
+- Reject inconsistent paged directories and block layouts before installation or lookup. Existing valid city packs remain compatible.
+- Report lazy decode failures through the resolver and its ordered batches. Coordinate cold reads by cache entry and retry failed loads.
+- Require rs-mmap 0.4.2 and refresh the optional native tooling lockfiles. The December city snapshot is unchanged.
+
 ## 0.6.2
 
 - Enable `parallel` for ordered country, city and time-zone batches and bounded Rayon pack building. The default country reader remains dependency-free.
