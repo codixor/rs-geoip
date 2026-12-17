@@ -427,7 +427,8 @@ pub(super) mod mapped {
     use std::net::Ipv6Addr;
     use std::{num::NonZeroUsize, sync::Arc};
 
-    type PageCache = LruCache<(bool, usize), Arc<[Record]>>;
+    use once_cell::sync::OnceCell;
+    type PageCache = LruCache<(bool, usize), Arc<OnceCell<Vec<Record>>>>;
 
     #[derive(Debug)]
     pub(in super::super) struct Index {
@@ -452,36 +453,48 @@ pub(super) mod mapped {
             })
         }
 
-        pub(in super::super) fn find_v4(&self, bytes: &[u8], ip: u32) -> Option<PackedRangeRecord> {
-            self.find(bytes, false, ip.into()).map(Record::ipv4)
+        pub(in super::super) fn find_v4(
+            &self,
+            bytes: &[u8],
+            ip: u32,
+        ) -> Result<Option<PackedRangeRecord>, PackedIpCityError> {
+            Ok(self.find(bytes, false, ip.into())?.map(Record::ipv4))
         }
 
         pub(in super::super) fn find_v6(
             &self,
             bytes: &[u8],
             ip: Ipv6Addr,
-        ) -> Option<Ipv6CityRange> {
-            self.find(bytes, true, ip.to_bits()).map(Record::ipv6)
+        ) -> Result<Option<Ipv6CityRange>, PackedIpCityError> {
+            Ok(self.find(bytes, true, ip.to_bits())?.map(Record::ipv6))
         }
 
-        fn find(&self, bytes: &[u8], v6: bool, ip: u128) -> Option<Record> {
+        fn find(
+            &self,
+            bytes: &[u8],
+            v6: bool,
+            ip: u128,
+        ) -> Result<Option<Record>, PackedIpCityError> {
             let section = if v6 { &self.layout.v6 } else { &self.layout.v4 };
             let key = ip.to_be_bytes();
-            let index = section
+            let Some(index) = section
                 .directory(bytes)
                 .partition_point(|e| e.first <= key)
-                .checked_sub(1)?;
-            // Drop the lock before inflating a cold page. Other readers can keep searching.
-            let cached = self.pages.lock().get(&(v6, index)).cloned();
-            let page = if let Some(page) = cached {
-                page
-            } else {
-                let page: Arc<[Record]> = section.page(bytes, index, self.cities).ok()?.into();
-                self.pages.lock().put((v6, index), Arc::clone(&page));
-                page
+                .checked_sub(1)
+            else {
+                return Ok(None);
             };
-            let r = page.get(page.partition_point(|r| r.last < ip))?;
-            (r.first <= ip).then_some(*r)
+            // Do not hold the LRU mutex while waiting for a cold page.
+            let cell = self
+                .pages
+                .lock()
+                .get_or_insert((v6, index), || Arc::new(OnceCell::new()))
+                .clone();
+            let page = cell.get_or_try_init(|| section.page(bytes, index, self.cities))?;
+            Ok(page
+                .get(page.partition_point(|r| r.last < ip))
+                .copied()
+                .filter(|r| r.first <= ip))
         }
     }
 }

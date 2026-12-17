@@ -686,3 +686,108 @@ fn paged_encoding_is_identical_across_worker_counts_and_window_boundaries() {
     assert_eq!(ranges, v6);
     assert_eq!(names.get(34), Some("Europe/Paris"));
 }
+
+fn reject_inconsistent_pack(bytes: &[u8]) {
+    assert!(GeoIpResolver::from_paged_packed_bytes(bytes).is_err());
+    let path = unique_path("inconsistent.bin");
+    fs::write(&path, bytes).unwrap();
+    // SAFETY: This test owns the immutable fixture until the reader drops.
+    assert!(unsafe { GeoIpResolver::from_paged_packed_mmap_file(&path) }.is_err());
+    #[cfg(feature = "city-install")]
+    {
+        let download = path.with_extension("bin.zst");
+        let compressed = zstd::encode_all(bytes, 1).unwrap();
+        fs::write(&download, &compressed).unwrap();
+        fs::write(&path, b"previous").unwrap();
+        assert!(rs_geoip::ip_city_pack::install_paged_download(&download).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"previous");
+        assert_eq!(fs::read(&download).unwrap(), compressed);
+        fs::remove_file(download).unwrap();
+    }
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn both_readers_and_installer_require_the_same_block_directory() {
+    let paged = PagedPackedIpCityDb::from_flat(&sample_db(), 1).unwrap();
+    let zones = CityTimeZones::from_city_names([Some("Europe/Paris"), None]).unwrap();
+    let addr = Ipv6Addr::LOCALHOST;
+    let wrapped = paged
+        .encode_bytes_with_ipv6(&zones, &[Ipv6CityRange::new(addr, addr, 0)])
+        .unwrap();
+    for bytes in [paged.encode_bytes().unwrap(), wrapped] {
+        assert!(GeoIpResolver::from_paged_packed_bytes(&bytes).is_ok());
+        // The V2 header precedes two 12-byte entries, even under IP62/TZP1.
+        let offset = bytes.windows(8).position(|w| w == b"SGEOPG01").unwrap() + 24;
+        for field in [0, 4, 8] {
+            let mut bad = bytes.clone();
+            bad[offset + field] ^= 1;
+            reject_inconsistent_pack(&bad);
+        }
+        let mut stale = bytes;
+        stale[offset..offset + 24].rotate_left(12);
+        reject_inconsistent_pack(&stale);
+    }
+}
+
+#[test]
+fn city_geometry_requires_full_blocks_before_the_remainder() {
+    let mut flat = sample_db();
+    flat.cities.push(flat.cities[0].clone());
+    flat.city_count = 3;
+    let mut paged = PagedPackedIpCityDb::from_flat(&flat, 2).unwrap();
+    assert_eq!(paged.city_blocks[1].city_count, 1);
+    paged.city_blocks.swap(0, 1);
+    assert!(paged.validate().is_err());
+    // A legacy archive has no extra directory. Both readers must still check geometry.
+    reject_inconsistent_pack(&rkyv::to_bytes::<rkyv::rancor::Error>(&paged).unwrap());
+    let mut exact = PagedPackedIpCityDb::from_flat(&sample_db(), 1).unwrap();
+    exact.block_size = 2;
+    assert!(exact.validate().is_err());
+    flat.cities.clear();
+    flat.ranges.clear();
+    flat.range_count = 0;
+    flat.city_count = 0;
+    let empty = PagedPackedIpCityDb::from_flat(&flat, 2).unwrap();
+    assert_eq!(empty.block_count, 0);
+    assert!(empty.encode_bytes().is_ok());
+}
+
+#[test]
+fn paged_resolver_preserves_decode_errors_alongside_hits_and_gaps() {
+    let mut paged = PagedPackedIpCityDb::from_flat(&sample_db(), 1).unwrap();
+    paged.city_blocks[1].compressed_len -= 1;
+    let bytes = paged.encode_bytes().unwrap();
+    let path = unique_path("bad-block.bin");
+    fs::write(&path, &bytes).unwrap();
+    let ips: [IpAddr; 3] = [
+        [1, 0, 0, 2].into(),
+        [1, 0, 2, 2].into(),
+        [1, 0, 1, 2].into(),
+    ];
+    for resolver in [
+        GeoIpResolver::from_paged_packed_bytes(&bytes).unwrap(),
+        // SAFETY: The fixture remains unchanged until both resolvers drop.
+        unsafe { GeoIpResolver::from_paged_packed_mmap_file(&path) }.unwrap(),
+    ] {
+        assert!(resolver.lookup_ip(ips[0]).unwrap().is_some());
+        assert!(resolver.lookup_ip(ips[1]).unwrap().is_none());
+        assert!(matches!(
+            resolver.lookup_ip(ips[2]),
+            Err(GeoIpError::PackedIp(_))
+        ));
+        #[cfg(feature = "parallel")]
+        {
+            let jobs = ips.repeat(128);
+            let fixes = resolver.lookup_ip_batch(&jobs);
+            let zoned = resolver.lookup_ip_with_zone_batch(&jobs);
+            for i in 0..jobs.len() {
+                assert_eq!(fixes[i].is_err(), i % 3 == 2);
+                assert_eq!(zoned[i].is_err(), i % 3 == 2);
+                assert_eq!(matches!(fixes[i], Ok(None)), i % 3 == 1);
+                assert_eq!(matches!(zoned[i], Ok(None)), i % 3 == 1);
+            }
+        }
+    }
+    fs::remove_file(path).unwrap();
+}

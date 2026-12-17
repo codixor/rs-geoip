@@ -16,6 +16,7 @@ use lz4_flex::{
     block::compress_prepend_size as compress_block_prepend_size, compress_prepend_size,
     decompress_size_prepended,
 };
+use once_cell::sync::OnceCell;
 use parking_lot::Mutex;
 use rkyv::rancor::Error as RkyvError;
 use rkyv::util::AlignedVec;
@@ -32,7 +33,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroUsize;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use thiserror::Error;
 
 pub const PACKED_IP_CITY_DB_VERSION: u32 = 1;
@@ -170,15 +171,44 @@ pub struct MmapPagedPackedIpCityLookup {
     zones: CityTimeZones,
     mmap: ReadOnlyMmap,
     payload_offset: usize,
-    pod_block_index: Option<Arc<[PagedCityBlockMeta]>>,
     block_cache: PagedBlockCache,
 }
 
 #[derive(Debug)]
 enum PagedBlockCache {
     None,
-    Full(Vec<OnceLock<Arc<[PackedCityRecord]>>>),
-    Lru(Mutex<LruCache<u32, Arc<[PackedCityRecord]>>>),
+    Full(Vec<OnceCell<CityBlock>>),
+    Lru(Mutex<LruCache<u32, Arc<OnceCell<CityBlock>>>>),
+}
+
+type CityBlock = Arc<[PackedCityRecord]>;
+
+impl PagedBlockCache {
+    fn load(
+        &self,
+        id: u32,
+        decode: impl FnOnce() -> Result<CityBlock, PackedIpCityError>,
+    ) -> Result<CityBlock, PackedIpCityError> {
+        match self {
+            Self::None => decode(),
+            Self::Full(slots) => slots
+                .get(id as usize)
+                .ok_or(PackedIpCityError::InvalidBlockOffset {
+                    block_index: id as usize,
+                })?
+                .get_or_try_init(decode)
+                .cloned(),
+            Self::Lru(cache) => {
+                // Keep the per-key cell alive after dropping the cache lock.
+                // A failed decode leaves the cell empty and retryable.
+                let cell = cache
+                    .lock()
+                    .get_or_insert(id, || Arc::new(OnceCell::new()))
+                    .clone();
+                cell.get_or_try_init(decode).cloned()
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -214,10 +244,17 @@ impl<A> PagedIpCityMatch<A> {
         range_end: A,
         block_size: u32,
         load_block: impl FnOnce(u32) -> Result<Arc<[PackedCityRecord]>, PackedIpCityError>,
-    ) -> Option<Self> {
-        let block = load_block(city_id / block_size).ok()?;
+    ) -> Result<Self, PackedIpCityError> {
+        let block = load_block(city_id / block_size)?;
         let slot_in_block = (city_id % block_size) as usize;
-        (slot_in_block < block.len()).then_some(Self {
+        if slot_in_block >= block.len() {
+            return Err(PackedIpCityError::BlockCityCountMismatch {
+                block_index: (city_id / block_size) as usize,
+                expected: slot_in_block + 1,
+                actual: block.len(),
+            });
+        }
+        Ok(Self {
             city_id,
             range_start,
             range_end,
@@ -318,17 +355,6 @@ impl From<PagedCityBlockMeta> for PagedCityBlockMetaPod {
             city_count: value.city_count,
             compressed_offset: value.compressed_offset,
             compressed_len: value.compressed_len,
-        }
-    }
-}
-
-impl PagedCityBlockMetaPod {
-    #[cfg(not(target_arch = "wasm32"))]
-    fn to_owned(self) -> PagedCityBlockMeta {
-        PagedCityBlockMeta {
-            city_count: self.city_count,
-            compressed_offset: self.compressed_offset,
-            compressed_len: self.compressed_len,
         }
     }
 }
@@ -526,13 +552,6 @@ impl PagedPackedIpCityDb {
             return Err(PackedIpCityError::InvalidBlockSize);
         }
 
-        if self.city_count as usize == 0 && !self.city_blocks.is_empty() {
-            return Err(PackedIpCityError::CityCoverageMismatch {
-                expected: 0,
-                actual: self.city_blocks.iter().map(|b| b.city_count as usize).sum(),
-            });
-        }
-
         if self.range_count as usize != self.ranges.len() {
             return Err(PackedIpCityError::RangeCountMismatch {
                 expected: self.range_count as usize,
@@ -566,24 +585,12 @@ impl PagedPackedIpCityDb {
             previous_end = Some(range.ip_range_end);
         }
 
-        let mut covered_cities = 0usize;
-        for (block_index, block) in self.city_blocks.iter().enumerate() {
-            let start = block.compressed_offset as usize;
-            let end = start + block.compressed_len as usize;
-            if self.city_block_payloads.get(start..end).is_none() {
-                return Err(PackedIpCityError::InvalidBlockOffset { block_index });
-            }
-            covered_cities += block.city_count as usize;
-        }
-
-        if covered_cities != self.city_count as usize {
-            return Err(PackedIpCityError::CityCoverageMismatch {
-                expected: self.city_count as usize,
-                actual: covered_cities,
-            });
-        }
-
-        Ok(())
+        validate_blocks(
+            self.city_count,
+            self.block_size,
+            self.city_blocks.iter().copied(),
+            self.city_block_payloads.len(),
+        )
     }
 
     pub fn encode_bytes(&self) -> Result<Vec<u8>, PackedIpCityError> {
@@ -656,9 +663,11 @@ impl PagedPackedIpCityDb {
     ) -> Result<(Self, CityTimeZones), PackedIpCityError> {
         ipv6::require_legacy_payload(bytes)?;
         let (bytes, zones) = CityTimeZones::split(bytes)?;
-        let aligned = aligned_bytes(paged_payload_bytes(bytes)?);
+        let layout = paged_layout_from_bytes(bytes)?;
+        let aligned = aligned_bytes(&bytes[layout.payload_offset..]);
         let db = from_bytes::<Self, RkyvError>(&aligned).map_err(PackedIpCityError::Decode)?;
         db.validate()?;
+        layout.validate_directory(bytes, db.city_blocks.iter().copied())?;
         zones.validate(db.city_count)?;
         Ok((db, zones))
     }
@@ -688,11 +697,6 @@ fn parse_paged_header_prefix(bytes: &[u8]) -> Option<(usize, u32)> {
 #[derive(Debug, Clone, Copy)]
 struct PagedPackedFileLayout {
     payload_offset: usize,
-    #[cfg(not(target_arch = "wasm32"))]
-    pod_block_index_offset: Option<usize>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pod_block_index_len: usize,
-    #[cfg(not(target_arch = "wasm32"))]
     pod_block_count: Option<usize>,
 }
 
@@ -700,11 +704,6 @@ fn paged_layout_from_bytes(bytes: &[u8]) -> Result<PagedPackedFileLayout, Packed
     let Some((expected, version)) = parse_paged_header_prefix(bytes) else {
         return Ok(PagedPackedFileLayout {
             payload_offset: 0,
-            #[cfg(not(target_arch = "wasm32"))]
-            pod_block_index_offset: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            pod_block_index_len: 0,
-            #[cfg(not(target_arch = "wasm32"))]
             pod_block_count: None,
         });
     };
@@ -720,11 +719,6 @@ fn paged_layout_from_bytes(bytes: &[u8]) -> Result<PagedPackedFileLayout, Packed
         }
         return Ok(PagedPackedFileLayout {
             payload_offset,
-            #[cfg(not(target_arch = "wasm32"))]
-            pod_block_index_offset: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            pod_block_index_len: 0,
-            #[cfg(not(target_arch = "wasm32"))]
             pod_block_count: None,
         });
     }
@@ -767,37 +761,45 @@ fn paged_layout_from_bytes(bytes: &[u8]) -> Result<PagedPackedFileLayout, Packed
 
     Ok(PagedPackedFileLayout {
         payload_offset,
-        #[cfg(not(target_arch = "wasm32"))]
-        pod_block_index_offset: Some(PagedPackedFileHeaderV2::LEN),
-        #[cfg(not(target_arch = "wasm32"))]
-        pod_block_index_len: block_index_len,
-        #[cfg(not(target_arch = "wasm32"))]
         pod_block_count: Some(block_count),
     })
 }
 
-fn paged_payload_bytes(bytes: &[u8]) -> Result<&[u8], PackedIpCityError> {
-    let layout = paged_layout_from_bytes(bytes)?;
-    Ok(&bytes[layout.payload_offset..])
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn load_pod_block_index_from_mmap(
-    mmap: &ReadOnlyMmap,
-    layout: PagedPackedFileLayout,
-) -> Result<Option<Arc<[PagedCityBlockMeta]>>, PackedIpCityError> {
-    let Some(offset) = layout.pod_block_index_offset else {
-        return Ok(None);
-    };
-    let end = offset + layout.pod_block_index_len;
-    let block_index_slice = mmap.slice(offset..end)?;
-    let metas = block_index_slice.view_slice::<PagedCityBlockMetaPod>()?;
-    let owned: Vec<PagedCityBlockMeta> = metas
-        .iter()
-        .copied()
-        .map(PagedCityBlockMetaPod::to_owned)
-        .collect();
-    Ok(Some(Arc::<[PagedCityBlockMeta]>::from(owned)))
+impl PagedPackedFileLayout {
+    // Both readers must agree on every V2 entry before trusting the archive.
+    // Compare bytes so unaligned input works just like an aligned mapping.
+    fn validate_directory(
+        self,
+        bytes: &[u8],
+        blocks: impl ExactSizeIterator<Item = PagedCityBlockMeta>,
+    ) -> Result<(), PackedIpCityError> {
+        let Some(actual) = self.pod_block_count else {
+            return Ok(());
+        };
+        if actual != blocks.len() {
+            return Err(PackedIpCityError::PagedHeaderBlockCountMismatch {
+                expected: blocks.len(),
+                actual,
+            });
+        }
+        let directory = &bytes[PagedPackedFileHeaderV2::LEN..self.payload_offset];
+        for (index, (entry, block)) in directory
+            .as_chunks::<{ std::mem::size_of::<PagedCityBlockMetaPod>() }>()
+            .0
+            .iter()
+            .zip(blocks)
+            .enumerate()
+        {
+            if entry != bytemuck::bytes_of(&PagedCityBlockMetaPod::from(block)) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("paged city directory disagrees with archive at block {index}"),
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -817,7 +819,7 @@ where
 }
 
 fn default_paged_block_cache_capacity(db: &PagedPackedIpCityDb) -> usize {
-    // The paged reader lazily fills `OnceLock` slots rather than preloading
+    // The paged reader lazily fills `OnceCell` slots rather than preloading
     // blocks, so using a direct slot per block avoids LRU lock churn without a
     // meaningful cold-open penalty on the current dataset.
     db.block_count as usize
@@ -833,7 +835,7 @@ fn build_paged_block_cache(block_count: usize, block_cache_capacity: usize) -> P
         PagedBlockCache::None
     } else if block_cache_capacity >= block_count {
         PagedBlockCache::Full(
-            std::iter::repeat_with(OnceLock::new)
+            std::iter::repeat_with(OnceCell::new)
                 .take(block_count)
                 .collect(),
         )
@@ -1014,17 +1016,27 @@ impl PagedPackedIpCityLookup {
             Ipv4Addr::from(r.ip_range_start),
             Ipv4Addr::from(r.ip_range_end),
         )
+        .ok()
     }
 
     /// Search inclusive ranges. IPv4-mapped IPv6 uses the IPv4 table and returns IPv4 bounds.
     #[must_use]
     pub fn find_ip(&self, ip: IpAddr) -> Option<PagedIpCityMatch<IpAddr>> {
-        let (city_id, start, end) = ip_range(
+        self.try_find_ip(ip).ok().flatten()
+    }
+
+    pub(crate) fn try_find_ip(
+        &self,
+        ip: IpAddr,
+    ) -> Result<Option<PagedIpCityMatch<IpAddr>>, PackedIpCityError> {
+        let Some((city_id, start, end)) = ip_range(
             ip,
             |addr| Ipv6CityRange::find(&self.ipv6, addr).copied(),
             |ip| ipv4_range(&self.db.ranges, ip),
-        )?;
-        self.city_match(city_id, start, end)
+        ) else {
+            return Ok(None);
+        };
+        self.city_match(city_id, start, end).map(Some)
     }
 
     fn city_match<A>(
@@ -1032,7 +1044,7 @@ impl PagedPackedIpCityLookup {
         city_id: u32,
         range_start: A,
         range_end: A,
-    ) -> Option<PagedIpCityMatch<A>> {
+    ) -> Result<PagedIpCityMatch<A>, PackedIpCityError> {
         PagedIpCityMatch::load(city_id, range_start, range_end, self.db.block_size, |id| {
             self.decode_city_block(id)
         })
@@ -1074,31 +1086,8 @@ impl PagedPackedIpCityLookup {
         &self,
         block_id: u32,
     ) -> Result<Arc<[PackedCityRecord]>, PackedIpCityError> {
-        match &self.block_cache {
-            PagedBlockCache::None => self.decode_city_block_uncached(block_id),
-            PagedBlockCache::Full(cache) => {
-                let block_index = block_id as usize;
-                let slot = cache
-                    .get(block_index)
-                    .ok_or(PackedIpCityError::InvalidBlockOffset { block_index })?;
-                if let Some(block) = slot.get() {
-                    return Ok(block.clone());
-                }
-
-                let decoded = self.decode_city_block_uncached(block_id)?;
-                let _ = slot.set(decoded.clone());
-                Ok(slot.get().cloned().unwrap_or(decoded))
-            }
-            PagedBlockCache::Lru(cache) => {
-                if let Some(block) = cache.lock().get(&block_id).cloned() {
-                    return Ok(block);
-                }
-
-                let decoded = self.decode_city_block_uncached(block_id)?;
-                cache.lock().put(block_id, decoded.clone());
-                Ok(decoded)
-            }
-        }
+        self.block_cache
+            .load(block_id, || self.decode_city_block_uncached(block_id))
     }
 }
 
@@ -1119,17 +1108,6 @@ fn validate_archived_paged_db(db: &ArchivedPagedPackedIpCityDb) -> Result<(), Pa
     let city_count = archived_usize(db.city_count)?;
     let range_count = archived_usize(db.range_count)?;
     let block_count = archived_usize(db.block_count)?;
-
-    if city_count == 0 && !db.city_blocks.is_empty() {
-        return Err(PackedIpCityError::CityCoverageMismatch {
-            expected: 0,
-            actual: db
-                .city_blocks
-                .iter()
-                .map(|b| archived_u32(b.city_count) as usize)
-                .sum(),
-        });
-    }
 
     if range_count != db.ranges.len() {
         return Err(PackedIpCityError::RangeCountMismatch {
@@ -1168,23 +1146,58 @@ fn validate_archived_paged_db(db: &ArchivedPagedPackedIpCityDb) -> Result<(), Pa
         previous_end = Some(range_end);
     }
 
-    let mut covered_cities = 0usize;
-    for (block_index, block) in db.city_blocks.iter().enumerate() {
-        let start = archived_usize(block.compressed_offset)?;
-        let end = start + archived_usize(block.compressed_len)?;
-        if db.city_block_payloads.get(start..end).is_none() {
-            return Err(PackedIpCityError::InvalidBlockOffset { block_index });
-        }
-        covered_cities += archived_u32(block.city_count) as usize;
-    }
+    validate_blocks(
+        archived_u32(db.city_count),
+        archived_u32(db.block_size),
+        archived_blocks(db),
+        db.city_block_payloads.len(),
+    )
+}
 
-    if covered_cities != city_count {
-        return Err(PackedIpCityError::CityCoverageMismatch {
-            expected: city_count,
-            actual: covered_cities,
+#[cfg(not(target_arch = "wasm32"))]
+fn archived_blocks(
+    db: &ArchivedPagedPackedIpCityDb,
+) -> impl ExactSizeIterator<Item = PagedCityBlockMeta> {
+    db.city_blocks.iter().map(|block| PagedCityBlockMeta {
+        city_count: archived_u32(block.city_count),
+        compressed_offset: archived_u32(block.compressed_offset),
+        compressed_len: archived_u32(block.compressed_len),
+    })
+}
+
+fn validate_blocks(
+    cities: u32,
+    size: u32,
+    blocks: impl ExactSizeIterator<Item = PagedCityBlockMeta>,
+    payload_len: usize,
+) -> Result<(), PackedIpCityError> {
+    // Both callers reject zero block sizes. Lookup uses quotient and remainder,
+    // so only the last block can be shorter than the declared size.
+    let expected = cities.div_ceil(size) as usize;
+    if blocks.len() != expected {
+        return Err(PackedIpCityError::BlockCountMismatch {
+            expected,
+            actual: blocks.len(),
         });
     }
-
+    let mut remaining = cities;
+    for (block_index, block) in blocks.enumerate() {
+        let count = remaining.min(size);
+        if block.city_count != count {
+            return Err(PackedIpCityError::BlockCityCountMismatch {
+                block_index,
+                expected: count as usize,
+                actual: block.city_count as usize,
+            });
+        }
+        remaining -= count;
+        if (block.compressed_offset as usize)
+            .checked_add(block.compressed_len as usize)
+            .is_none_or(|end| end > payload_len)
+        {
+            return Err(PackedIpCityError::InvalidBlockOffset { block_index });
+        }
+    }
     Ok(())
 }
 
@@ -1253,13 +1266,11 @@ impl MmapPagedPackedIpCityLookup {
         ipv6::require_legacy_payload(&bytes[prefix..])?;
         let (payload, zones) = CityTimeZones::split(&bytes[prefix..])?;
         let prefix = mmap.len() - payload.len();
-        let mut layout = paged_layout_from_bytes(payload)?;
-        layout.payload_offset += prefix;
-        layout.pod_block_index_offset = layout.pod_block_index_offset.map(|off| off + prefix);
-        let db = access::<ArchivedPagedPackedIpCityDb, RkyvError>(
-            &mmap.as_slice()[layout.payload_offset..],
-        )
-        .map_err(PackedIpCityError::Decode)?;
+        let layout = paged_layout_from_bytes(payload)?;
+        let payload_offset = prefix + layout.payload_offset;
+        let db =
+            access::<ArchivedPagedPackedIpCityDb, RkyvError>(&mmap.as_slice()[payload_offset..])
+                .map_err(PackedIpCityError::Decode)?;
         validate_archived_paged_db(db)?;
         zones.validate(archived_u32(db.city_count))?;
         let cities = archived_u32(db.city_count);
@@ -1271,24 +1282,15 @@ impl MmapPagedPackedIpCityLookup {
             MappedRanges::Legacy(legacy)
         };
         let block_count = archived_usize(db.block_count)?;
-        if let Some(pod_block_count) = layout.pod_block_count
-            && pod_block_count != block_count
-        {
-            return Err(PackedIpCityError::PagedHeaderBlockCountMismatch {
-                expected: block_count,
-                actual: pod_block_count,
-            });
-        }
-        let pod_block_index = load_pod_block_index_from_mmap(&mmap, layout)?;
+        layout.validate_directory(payload, archived_blocks(db))?;
         let capacity = cache_capacity
             .unwrap_or_else(|| default_paged_block_cache_capacity_from_count(block_count));
         let block_cache = build_paged_block_cache(block_count, capacity);
         Ok(Self {
-            mmap,
             ranges,
             zones,
-            payload_offset: layout.payload_offset,
-            pod_block_index,
+            mmap,
+            payload_offset,
             block_cache,
         })
     }
@@ -1305,29 +1307,50 @@ impl MmapPagedPackedIpCityLookup {
 
     #[must_use]
     pub fn find_ipv4_u32(&self, ip: u32) -> Option<PagedIpCityMatch> {
-        let r = self.ipv4_range(ip)?;
+        let r = self.ipv4_range(ip).ok()??;
         self.city_match(
             r.city_id,
             Ipv4Addr::from(r.ip_range_start),
             Ipv4Addr::from(r.ip_range_end),
         )
+        .ok()
     }
 
     /// Search inclusive ranges. IPv4-mapped IPv6 uses the IPv4 table and returns IPv4 bounds.
     #[must_use]
     pub fn find_ip(&self, ip: IpAddr) -> Option<PagedIpCityMatch<IpAddr>> {
+        self.try_find_ip(ip).ok().flatten()
+    }
+
+    pub(crate) fn try_find_ip(
+        &self,
+        ip: IpAddr,
+    ) -> Result<Option<PagedIpCityMatch<IpAddr>>, PackedIpCityError> {
         let bytes = self.mmap.as_slice();
-        let (city_id, start, end) = ip_range(
-            ip,
-            |addr| match &self.ranges {
-                MappedRanges::Legacy(layout) => {
-                    Ipv6CityRange::find(layout.ranges(bytes), addr).copied()
-                }
-                MappedRanges::Compact(index) => index.find_v6(bytes, addr),
-            },
-            |addr| self.ipv4_range(addr),
-        )?;
-        self.city_match(city_id, start, end)
+        let (city_id, start, end) = match ip.to_canonical() {
+            IpAddr::V4(addr) => {
+                let Some(r) = self.ipv4_range(addr.into())? else {
+                    return Ok(None);
+                };
+                (
+                    r.city_id,
+                    Ipv4Addr::from(r.ip_range_start).into(),
+                    Ipv4Addr::from(r.ip_range_end).into(),
+                )
+            }
+            IpAddr::V6(addr) => {
+                let Some(r) = (match &self.ranges {
+                    MappedRanges::Legacy(layout) => {
+                        Ipv6CityRange::find(layout.ranges(bytes), addr).copied()
+                    }
+                    MappedRanges::Compact(index) => index.find_v6(bytes, addr)?,
+                }) else {
+                    return Ok(None);
+                };
+                (r.city_id(), r.start().into(), r.end().into())
+            }
+        };
+        self.city_match(city_id, start, end).map(Some)
     }
 
     fn city_match<A>(
@@ -1335,7 +1358,7 @@ impl MmapPagedPackedIpCityLookup {
         city_id: u32,
         range_start: A,
         range_end: A,
-    ) -> Option<PagedIpCityMatch<A>> {
+    ) -> Result<PagedIpCityMatch<A>, PackedIpCityError> {
         PagedIpCityMatch::load(
             city_id,
             range_start,
@@ -1344,19 +1367,21 @@ impl MmapPagedPackedIpCityLookup {
             |id| self.decode_city_block(id),
         )
     }
-    fn ipv4_range(&self, ip: u32) -> Option<PackedRangeRecord> {
+    fn ipv4_range(&self, ip: u32) -> Result<Option<PackedRangeRecord>, PackedIpCityError> {
         let db = self.archived_db();
         if let MappedRanges::Compact(index) = &self.ranges {
             return index.find_v4(self.mmap.as_slice(), ip);
         }
         let index = db.ranges.partition_point(|r| r.ip_range_end < ip);
-        let r = db.ranges.get(index)?;
+        let Some(r) = db.ranges.get(index) else {
+            return Ok(None);
+        };
         let start = archived_u32(r.ip_range_start);
-        (start <= ip).then(|| PackedRangeRecord {
+        Ok((start <= ip).then(|| PackedRangeRecord {
             city_id: archived_u32(r.city_id),
             ip_range_start: start,
             ip_range_end: archived_u32(r.ip_range_end),
-        })
+        }))
     }
 
     fn archived_db(&self) -> &ArchivedPagedPackedIpCityDb {
@@ -1370,40 +1395,21 @@ impl MmapPagedPackedIpCityLookup {
         }
     }
 
-    fn pod_block_meta(
-        &self,
-        block_index: usize,
-    ) -> Result<Option<PagedCityBlockMeta>, PackedIpCityError> {
-        let Some(index) = &self.pod_block_index else {
-            return Ok(None);
-        };
-        let meta = index
-            .get(block_index)
-            .copied()
-            .ok_or(PackedIpCityError::InvalidBlockOffset { block_index })?;
-        Ok(Some(meta))
-    }
-
     fn decode_city_block_uncached(
         &self,
         block_id: u32,
     ) -> Result<Arc<[PackedCityRecord]>, PackedIpCityError> {
         let db = self.archived_db();
         let block_index = block_id as usize;
-        let pod_meta = self.pod_block_meta(block_index)?;
-        let (start, end, city_count) = if let Some(block) = pod_meta {
-            let start = block.compressed_offset as usize;
-            let end = start + block.compressed_len as usize;
-            (start, end, block.city_count as usize)
-        } else {
-            let block = db
-                .city_blocks
-                .get(block_index)
-                .ok_or(PackedIpCityError::InvalidBlockOffset { block_index })?;
-            let start = archived_usize(block.compressed_offset)?;
-            let end = start + archived_usize(block.compressed_len)?;
-            (start, end, archived_u32(block.city_count) as usize)
-        };
+        let block = db
+            .city_blocks
+            .get(block_index)
+            .ok_or(PackedIpCityError::InvalidBlockOffset { block_index })?;
+        let start = archived_usize(block.compressed_offset)?;
+        let end = start
+            .checked_add(archived_usize(block.compressed_len)?)
+            .ok_or(PackedIpCityError::InvalidBlockOffset { block_index })?;
+        let city_count = archived_usize(block.city_count)?;
         let compressed = db
             .city_block_payloads
             .get(start..end)
@@ -1427,37 +1433,50 @@ impl MmapPagedPackedIpCityLookup {
         &self,
         block_id: u32,
     ) -> Result<Arc<[PackedCityRecord]>, PackedIpCityError> {
-        match &self.block_cache {
-            PagedBlockCache::None => self.decode_city_block_uncached(block_id),
-            PagedBlockCache::Full(cache) => {
-                let block_index = block_id as usize;
-                let slot = cache
-                    .get(block_index)
-                    .ok_or(PackedIpCityError::InvalidBlockOffset { block_index })?;
-                if let Some(block) = slot.get() {
-                    return Ok(block.clone());
-                }
-
-                let decoded = self.decode_city_block_uncached(block_id)?;
-                let _ = slot.set(decoded.clone());
-                Ok(slot.get().cloned().unwrap_or(decoded))
-            }
-            PagedBlockCache::Lru(cache) => {
-                if let Some(block) = cache.lock().get(&block_id).cloned() {
-                    return Ok(block);
-                }
-
-                let decoded = self.decode_city_block_uncached(block_id)?;
-                cache.lock().put(block_id, decoded.clone());
-                Ok(decoded)
-            }
-        }
+        self.block_cache
+            .load(block_id, || self.decode_city_block_uncached(block_id))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_cold_readers_share_one_decode_and_retry_errors() {
+        use std::sync::{
+            Barrier,
+            atomic::{AtomicUsize, Ordering},
+        };
+        for capacity in [1, 2] {
+            let cache = build_paged_block_cache(2, capacity);
+            assert!(
+                cache
+                    .load(0, || Err(PackedIpCityError::InvalidBlockSize))
+                    .is_err()
+            );
+            let starts = AtomicUsize::new(0);
+            let barrier = Barrier::new(2);
+            std::thread::scope(|scope| {
+                for _ in 0..2 {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        let block = cache
+                            .load(0, || {
+                                starts.fetch_add(1, Ordering::SeqCst);
+                                Ok(Arc::from(sample_db().cities))
+                            })
+                            .unwrap();
+                        assert_eq!(block[0].city_name, "Paris");
+                    });
+                }
+            });
+            assert_eq!(starts.load(Ordering::SeqCst), 1);
+            let _ = cache
+                .load(0, || panic!("warm block decoded twice"))
+                .unwrap();
+        }
+    }
 
     fn sample_db() -> PackedIpCityDb {
         PackedIpCityDb {

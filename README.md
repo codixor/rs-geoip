@@ -52,6 +52,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `CountryDb::from_bytes` also accepts a database loaded by your application. `db.info()` reports its label, build time and range counts. Load a replacement to pick up new data. Country estimates can be inaccurate, particularly on VPNs and mobile networks.
 
+Paged readers verify the fast directory against the archived blocks and
+require full blocks except for the final remainder. The installer applies
+these checks before replacing an existing pack. Use the `GeoIpResolver`
+methods to distinguish a missing address from a block decode failure.
+The lower-level `find_ip` helpers retain their Option-only API.
+
 ## Optional parallel processing
 
 Enable `parallel` to use Rayon. `CountryDb::lookup_batch(&ips)` preserves

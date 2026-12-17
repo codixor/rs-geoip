@@ -242,7 +242,7 @@ impl GeoIpResolver {
                 })
                 .transpose(),
             GeoIpResolverInner::Paged(lookup) => lookup
-                .find_ip(ip)
+                .try_find_ip(ip)?
                 .map(|m| {
                     Ok((
                         fix_from_city(m.city(), GeoSource::PackedPaged)?,
@@ -252,7 +252,7 @@ impl GeoIpResolver {
                 .transpose(),
             #[cfg(not(target_arch = "wasm32"))]
             GeoIpResolverInner::PagedMmap(lookup) => lookup
-                .find_ip(ip)
+                .try_find_ip(ip)?
                 .map(|m| {
                     Ok((
                         fix_from_city(m.city(), GeoSource::PackedPagedMmap)?,
