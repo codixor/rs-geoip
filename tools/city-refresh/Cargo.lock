@@ -343,6 +343,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "once_cell"
+version = "1.21.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
 name = "parking_lot"
 version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -367,9 +373,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.18"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"
@@ -495,13 +501,14 @@ dependencies = [
 
 [[package]]
 name = "rs-geoip"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "bytemuck",
  "flate2",
  "indexmap",
  "lru",
  "lz4_flex",
+ "once_cell",
  "parking_lot",
  "rkyv",
  "rs-mmap",
@@ -524,11 +531,12 @@ dependencies = [
 
 [[package]]
 name = "rs-mmap"
-version = "0.4.0"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "330bdbfd01c22aecc5cdd5950e025d5e0eb69491350b1fdcbfbd06dcf9035565"
+checksum = "e1d9dcf7622bb1c2ee4b2a65c15877821493da61b5fa42e2b13fddcbf88118d4"
 dependencies = [
  "bytemuck",
+ "libc",
  "memmap2",
  "thiserror",
  "windows-sys",

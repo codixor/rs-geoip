@@ -1081,9 +1081,9 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.18"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"
@@ -1412,7 +1412,7 @@ dependencies = [
 
 [[package]]
 name = "rs-geoip"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "bytemuck",
  "criterion",
@@ -1422,6 +1422,7 @@ dependencies = [
  "lru",
  "lz4_flex",
  "maxminddb",
+ "once_cell",
  "parking_lot",
  "rayon",
  "reqwest",
@@ -1439,11 +1440,12 @@ dependencies = [
 
 [[package]]
 name = "rs-mmap"
-version = "0.4.0"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "330bdbfd01c22aecc5cdd5950e025d5e0eb69491350b1fdcbfbd06dcf9035565"
+checksum = "e1d9dcf7622bb1c2ee4b2a65c15877821493da61b5fa42e2b13fddcbf88118d4"
 dependencies = [
  "bytemuck",
+ "libc",
  "memmap2",
  "thiserror",
  "windows-sys 0.61.2",
