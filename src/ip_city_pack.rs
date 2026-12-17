@@ -433,6 +433,31 @@ impl PackedIpCityDb {
     }
 }
 
+// Encode at most sixteen independent blocks ahead. Commit each window in
+// input order so offsets and the first reported error never depend on scheduling.
+fn encode_blocks<T: Sync, B: Send>(
+    items: &[T],
+    block_size: usize,
+    encode: impl Fn(&[T]) -> Result<B, PackedIpCityError> + Sync,
+    mut append: impl FnMut(B) -> Result<(), PackedIpCityError>,
+) -> Result<(), PackedIpCityError> {
+    #[cfg(feature = "parallel")]
+    if items.len() > block_size {
+        use rayon::prelude::*;
+        for window in items.chunks(block_size.saturating_mul(16)) {
+            let blocks: Vec<_> = window.par_chunks(block_size).map(&encode).collect();
+            for block in blocks {
+                append(block?)?;
+            }
+        }
+        return Ok(());
+    }
+    for block in items.chunks(block_size) {
+        append(encode(block)?)?;
+    }
+    Ok(())
+}
+
 impl PagedPackedIpCityDb {
     pub fn from_flat(flat: &PackedIpCityDb, block_size: usize) -> Result<Self, PackedIpCityError> {
         if block_size == 0 {
@@ -444,24 +469,32 @@ impl PagedPackedIpCityDb {
         let mut city_blocks = Vec::new();
         let mut city_block_payloads = Vec::new();
 
-        for chunk in flat.cities.chunks(block_size) {
-            let chunk = chunk.to_vec();
-            let encoded = to_bytes::<RkyvError>(&chunk).map_err(PackedIpCityError::Encode)?;
-            let compressed = compress_block_prepend_size(&encoded);
-            let compressed_offset = u32::try_from(city_block_payloads.len())
-                .map_err(|_| PackedIpCityError::InvalidBlockSize)?;
-            let compressed_len =
-                u32::try_from(compressed.len()).map_err(|_| PackedIpCityError::InvalidBlockSize)?;
-            let city_count =
-                u32::try_from(chunk.len()).map_err(|_| PackedIpCityError::InvalidBlockSize)?;
+        encode_blocks(
+            &flat.cities,
+            block_size,
+            |chunk| {
+                let chunk = chunk.to_vec();
+                let encoded = to_bytes::<RkyvError>(&chunk).map_err(PackedIpCityError::Encode)?;
+                let compressed = compress_block_prepend_size(&encoded);
+                Ok((chunk.len(), compressed))
+            },
+            |(count, compressed)| {
+                let compressed_offset = u32::try_from(city_block_payloads.len())
+                    .map_err(|_| PackedIpCityError::InvalidBlockSize)?;
+                let compressed_len = u32::try_from(compressed.len())
+                    .map_err(|_| PackedIpCityError::InvalidBlockSize)?;
+                let city_count =
+                    u32::try_from(count).map_err(|_| PackedIpCityError::InvalidBlockSize)?;
 
-            city_blocks.push(PagedCityBlockMeta {
-                city_count,
-                compressed_offset,
-                compressed_len,
-            });
-            city_block_payloads.extend_from_slice(&compressed);
-        }
+                city_blocks.push(PagedCityBlockMeta {
+                    city_count,
+                    compressed_offset,
+                    compressed_len,
+                });
+                city_block_payloads.extend_from_slice(&compressed);
+                Ok(())
+            },
+        )?;
 
         let block_size =
             u32::try_from(block_size).map_err(|_| PackedIpCityError::InvalidBlockSize)?;

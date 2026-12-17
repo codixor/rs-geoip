@@ -52,6 +52,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `CountryDb::from_bytes` also accepts a database loaded by your application. `db.info()` reports its label, build time and range counts. Load a replacement to pick up new data. Country estimates can be inaccurate, particularly on VPNs and mobile networks.
 
+## Optional parallel processing
+
+Enable `parallel` to use Rayon. `CountryDb::lookup_batch(&ips)` preserves
+order, misses and IPv4-mapped IPv6 handling. With `city`, use
+`GeoIpResolver::lookup_ip_batch(&ips)` or `lookup_ip_with_zone_batch(&ips)`
+for a result per address, including any per-address errors. Batches below
+2,048 country or 256 city addresses run serially. The default country reader
+remains dependency-free.
+
+With `build,parallel`, large country tables use parallel sorting. City packs
+encode LZ4 blocks and compact IPv4 and IPv6 index pages in windows of up to
+16 blocks, then assign offsets in order. Single-address APIs and pack formats
+are unchanged. Use `RAYON_NUM_THREADS` to cap workers. Benchmark local
+workloads before enabling parallel lookups on a shared paged cache.
+
+Run `cargo bench --features city,parallel --bench parallel` for the generated
+dual-stack workload. Encoding compares one worker with the current pool.
+
 ## C2 country database validation
 
 On 26 November 2026, the published 0.2.0 builder rebuilt `country.bin` from the two `user-country` numeric CSVs used in C2. The CLI's `check` command reopened the file and reported **253 country codes**. The file measured **13,352,522 bytes**. [Original C2 build and input SHA-256 digests](https://github.com/codixor/rs-geoip/pull/3)

@@ -376,6 +376,27 @@ fn ipv6_ranges_share_city_ids_and_zones_across_all_readers() {
             GeoIpResolver::from_paged_packed_bytes(&paged).unwrap(),
             mapped,
         ] {
+            #[cfg(feature = "parallel")]
+            for n in [0, 1, 255, 256, 513] {
+                let v4 = Ipv4Addr::new(1, 0, 0, 9);
+                let cases: [IpAddr; 6] = [
+                    start.into(),
+                    v4.into(),
+                    v4.to_ipv6_mapped().into(),
+                    Ipv6Addr::LOCALHOST.into(),
+                    end.into(),
+                    max.into(),
+                ];
+                let ips: Vec<_> = cases.into_iter().cycle().take(n).collect();
+                let fixes = resolver.lookup_ip_batch(&ips);
+                let zones = resolver.lookup_ip_with_zone_batch(&ips);
+                assert_eq!(fixes.len(), n);
+                assert_eq!(zones.len(), n);
+                for ((&ip, fix), zoned) in ips.iter().zip(fixes).zip(zones) {
+                    assert_eq!(fix.unwrap(), resolver.lookup_ip(ip).unwrap());
+                    assert_eq!(zoned.unwrap(), resolver.lookup_ip_with_zone(ip).unwrap());
+                }
+            }
             for addr in [start, middle, end] {
                 let result = resolver.lookup_ip_with_zone(addr.into()).unwrap().unwrap();
                 assert_eq!(result.fix.city_name.as_deref(), Some("Paris"));
@@ -621,4 +642,47 @@ fn cli_installs_download_then_runs_offline_with_only_the_bin() {
     let found: serde_json::Value = serde_json::from_slice(&query.stdout).unwrap();
     assert_eq!(found["city_name"], "Paris");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn paged_encoding_is_identical_across_worker_counts_and_window_boundaries() {
+    let mut db = sample_db();
+    db.cities = db.cities.iter().cycle().take(35).cloned().collect();
+    db.city_count = 35;
+    db.ranges = (0..17_417)
+        .map(|i| PackedRangeRecord {
+            ip_range_start: i * 3,
+            ip_range_end: i * 3 + 1,
+            city_id: i % 35,
+        })
+        .collect();
+    db.range_count = 17_417;
+    let v6: Vec<_> = db
+        .ranges
+        .iter()
+        .map(|r| {
+            let start = u128::from(r.ip_range_start) << 64;
+            Ipv6CityRange::new(start.into(), (start + 5).into(), r.city_id)
+        })
+        .collect();
+    let zones = CityTimeZones::from_city_names((0..35).map(|_| Some("Europe/Paris"))).unwrap();
+    let encode = |threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                PagedPackedIpCityDb::from_flat(&db, 2)
+                    .unwrap()
+                    .encode_bytes_with_ipv6(&zones, &v6)
+                    .unwrap()
+            })
+    };
+    let bytes = encode(2);
+    assert_eq!(bytes, encode(1));
+    let (decoded, names, ranges) = PagedPackedIpCityDb::decode_bytes_with_ipv6(&bytes).unwrap();
+    assert_eq!(decoded.ranges, db.ranges);
+    assert_eq!(ranges, v6);
+    assert_eq!(names.get(34), Some("Europe/Paris"));
 }

@@ -113,6 +113,14 @@ impl CountryDb {
         }
     }
 
+    /// Look up both address families in input order, retaining gaps and duplicates.
+    /// Small batches use the same scalar path as [`Self::lookup`].
+    #[cfg(feature = "parallel")]
+    #[must_use]
+    pub fn lookup_batch(&self, ips: &[IpAddr]) -> Vec<Option<CountryCode>> {
+        crate::lookup_batch(ips, 1024, |ip| self.lookup(ip))
+    }
+
     /// Looks up an IPv4 address. Gaps return `None`.
     #[must_use]
     pub fn lookup_v4(&self, ip: Ipv4Addr) -> Option<CountryCode> {

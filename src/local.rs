@@ -213,6 +213,23 @@ impl GeoIpResolver {
         }))
     }
 
+    /// Resolve a mixed batch in input order, keeping misses and errors per address.
+    #[cfg(feature = "parallel")]
+    #[must_use]
+    pub fn lookup_ip_batch(&self, ips: &[IpAddr]) -> Vec<Result<Option<GeoFix>, GeoIpError>> {
+        crate::lookup_batch(ips, 128, |ip| self.lookup_ip(ip))
+    }
+
+    /// As [`Self::lookup_ip_batch`], including the city pack's IANA zone when present.
+    #[cfg(feature = "parallel")]
+    #[must_use]
+    pub fn lookup_ip_with_zone_batch(
+        &self,
+        ips: &[IpAddr],
+    ) -> Vec<Result<Option<GeoFixWithZone>, GeoIpError>> {
+        crate::lookup_batch(ips, 128, |ip| self.lookup_ip_with_zone(ip))
+    }
+
     fn lookup_details(&self, ip: IpAddr) -> Result<Option<(GeoFix, Option<&str>)>, GeoIpError> {
         match &self.inner {
             GeoIpResolverInner::Flat(lookup) => lookup

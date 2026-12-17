@@ -294,3 +294,20 @@ fn locked_destination_survives_failed_replacement() {
     assert_eq!(fs::read(f.path("country.bin")).unwrap(), installed);
     f.assert_no_build_temps();
 }
+
+#[test]
+#[cfg(feature = "parallel")]
+fn large_unsorted_inputs_keep_ranges_and_line_diagnostics() {
+    let files = Fixture::new();
+    let mut csv = String::new();
+    for i in (0_u32..16_400).rev() {
+        let ip = Ipv4Addr::from(i * 2);
+        writeln!(csv, "{ip},{ip},AE").unwrap();
+    }
+    success(&files.build(&csv, "::1,::2,GH\n"));
+    let db = files.db();
+    assert_eq!(db.lookup_v4(32_798.into()), CountryCode::from_ascii("AE"));
+    assert_eq!(db.lookup_v4(1.into()), None);
+    csv.push_str("0.0.0.0,0.0.0.1,GH\n");
+    assert!(failure(&files.build(&csv, "::1,::2,GH\n")).contains("lines 16400 and 16401"));
+}
