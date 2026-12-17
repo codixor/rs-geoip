@@ -1,14 +1,14 @@
 # rs-geoip
 
-Look up the country of an IPv4 or IPv6 address offline. The default reader uses only the Rust standard library. It loads and validates the table once, then searches immutable arrays without allocating or locking. Missing ranges return `None`. An IPv4-mapped IPv6 address uses the IPv4 table. Version 0.6.1 requires Rust 1.100 or newer.
-[crates.io](https://crates.io/crates/rs-geoip/0.6.1) · [API reference](https://docs.rs/rs-geoip/0.6.1/rs_geoip/)
+Look up the country of an IPv4 or IPv6 address offline. The default reader uses only the Rust standard library. It loads and validates the table once, then searches immutable arrays without allocating or locking. Missing ranges return `None`. An IPv4-mapped IPv6 address uses the IPv4 table. Version 0.6.2 requires Rust 1.100 or newer.
+[crates.io](https://crates.io/crates/rs-geoip/0.6.2) · [API reference](https://docs.rs/rs-geoip/0.6.2/rs_geoip/)
 
 ## Build a country database
 
 The crate ships without a database. Install the CLI to create `country.bin` and check it before loading it in your application.
 
 ```sh
-cargo install rs-geoip --version 0.6.1 --locked --features build --bin rs-geo-country-build
+cargo install rs-geoip --version 0.6.2 --locked --features build --bin rs-geo-country-build
 ```
 
 Download the numeric IPv4 and IPv6 CSVs and build the database locally. The default source prioritizes the end user's country. Its maintainers publish daily updates. [Dataset and licence](https://github.com/sapics/ip-location-db#country)
@@ -33,7 +33,7 @@ bash scripts/update-country-db.sh \
 
 ```toml
 [dependencies]
-rs-geoip = "0.6.1"
+rs-geoip = "0.6.2"
 ```
 
 ```rust
@@ -52,6 +52,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `CountryDb::from_bytes` also accepts a database loaded by your application. `db.info()` reports its label, build time and range counts. Load a replacement to pick up new data. Country estimates can be inaccurate, particularly on VPNs and mobile networks.
 
+## Optional parallel processing
+
+Enable `parallel` to use Rayon. `CountryDb::lookup_batch(&ips)` preserves
+order, misses and IPv4-mapped IPv6 handling. With `city`, use
+`GeoIpResolver::lookup_ip_batch(&ips)` or `lookup_ip_with_zone_batch(&ips)`
+for a result per address, including any per-address errors. Batches below
+2,048 country or 256 city addresses run serially. The default country reader
+remains dependency-free.
+
+With `build,parallel`, large country tables use parallel sorting. City packs
+encode LZ4 blocks and compact IPv4 and IPv6 index pages in windows of up to
+16 blocks, then assign offsets in order. Single-address APIs and pack formats
+are unchanged. Use `RAYON_NUM_THREADS` to cap workers. Benchmark local
+workloads before enabling parallel lookups on a shared paged cache.
+
+Run `cargo bench --features city,parallel --bench parallel` for the generated
+dual-stack workload. Encoding compares one worker with the current pool.
+
 ## C2 country database validation
 
 On 26 November 2026, the published 0.2.0 builder rebuilt `country.bin` from the two `user-country` numeric CSVs used in C2. The CLI's `check` command reopened the file and reported **253 country codes**. The file measured **13,352,522 bytes**. [Original C2 build and input SHA-256 digests](https://github.com/codixor/rs-geoip/pull/3)
@@ -69,10 +87,10 @@ If you used the former `rs-geo-ip` workspace crate, change the dependency to `rs
 
 ```toml
 [dependencies]
-rs-geoip = { version = "0.6.1", default-features = false, features = ["city"] }
+rs-geoip = { version = "0.6.2", default-features = false, features = ["city"] }
 ```
 
-`GeoIpResolver::from_flat_packed_file` opens a compressed flat pack. `GeoIpResolver::from_paged_packed_file` opens a paged pack and decodes city blocks on demand. Both readers support IPv4 and IPv6. IPv4-mapped IPv6 clients use the IPv4 table and return IPv4 range bounds, just as in the country reader. The [December city snapshot](https://github.com/codixor/rs-geoip/releases/tag/v0.6.1) provides the compact paged download, checksums and data notice. The [December 1 data release](https://github.com/codixor/rs-geoip/releases/tag/city-packs-2026-12-01-r2) also provides the same snapshot in the flat format. The optional `builtin` feature can embed `ip-city-packed.lz4` and `ip-city-packed-paged.bin` when present in the crate's source directory at build time. A missing pack yields `GeoIpError::BuiltinPackUnavailable` when its resolver is requested.
+`GeoIpResolver::from_flat_packed_file` opens a compressed flat pack. `GeoIpResolver::from_paged_packed_file` opens a paged pack and decodes city blocks on demand. Both readers support IPv4 and IPv6. IPv4-mapped IPv6 clients use the IPv4 table and return IPv4 range bounds, just as in the country reader. The [December city snapshot](https://github.com/codixor/rs-geoip/releases/tag/v0.6.2) provides the compact paged download, checksums and data notice. The [December 1 data release](https://github.com/codixor/rs-geoip/releases/tag/city-packs-2026-12-01-r2) also provides the same snapshot in the flat format. The optional `builtin` feature can embed `ip-city-packed.lz4` and `ip-city-packed-paged.bin` when present in the crate's source directory at build time. A missing pack yields `GeoIpError::BuiltinPackUnavailable` when its resolver is requested.
 
 Use `resolver.lookup_ip_with_zone(ip)?` to read the same approximate `GeoFix`
 and a source-supplied `Option<String>` time-zone ID such as `Asia/Dubai`.
@@ -123,7 +141,7 @@ Finish downloading the release archive into the application's database directory
 and verify its release checksum. Pass that app-owned download to the installer:
 
 ```sh
-cargo install rs-geoip --version 0.6.1 --locked --features city-install,build --bin lookup_ip_city_pack_paged
+cargo install rs-geoip --version 0.6.2 --locked --features city-install,build --bin lookup_ip_city_pack_paged
 lookup_ip_city_pack_paged --install-zst ip-city-packed-paged.bin.zst
 ```
 
@@ -179,4 +197,4 @@ Each rule requires exact inclusive IP endpoints, the original city, country, coo
 
 On the linked Rust 1.100 Linux x64 run, Criterion sampled 2,048 IPv4 range midpoints with 10 samples per benchmark. Hot paged lookup averaged about 92 ns per address. The optional owned review result with an empty book took about 280 ns. It copies city, country and zone strings. The mmap path took about 31 µs per address on this workload. Paged open plus one lookup took 294 ms. These are host-specific estimates. The MMDB comparator used DB-IP City Lite December 2026 and the flat comparator used the earlier December r2 pack. Their datasets and formats differ. The compact dual-stack pack stays 32,171,364 bytes and its Zstandard download stays 25,329,544 bytes.
 
-The regression fixture adapts IP Geolocation by [DB-IP](https://db-ip.com/) and [GeoNames](https://www.geonames.org/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with [December zone enrichment](https://github.com/codixor/rs-geoip/releases/tag/v0.6.1). Old and reviewed boundary identifiers include © OpenStreetMap contributors under [ODbL](https://opendatacommons.org/licenses/odbl/1-0/). Retain the [boundary data credits](https://github.com/codixor/rs-boundaries/blob/9b3eeae13ec1e61d80918b0fc2c051a1f517373c/DATA-NOTICE.md) when redistributing.
+The regression fixture adapts IP Geolocation by [DB-IP](https://db-ip.com/) and [GeoNames](https://www.geonames.org/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with [December zone enrichment](https://github.com/codixor/rs-geoip/releases/tag/v0.6.2). Old and reviewed boundary identifiers include © OpenStreetMap contributors under [ODbL](https://opendatacommons.org/licenses/odbl/1-0/). Retain the [boundary data credits](https://github.com/codixor/rs-boundaries/blob/9b3eeae13ec1e61d80918b0fc2c051a1f517373c/DATA-NOTICE.md) when redistributing.

@@ -5,6 +5,24 @@ use std::{
     path::{Path, PathBuf},
 };
 
+// A concurrent process launch can temporarily inherit the open file
+// description on Unix. Closing our handle alone may then leave the lock held
+// during an immediate retry. Release it explicitly on every exit path.
+struct DownloadLock<'a>(&'a File);
+
+impl<'a> DownloadLock<'a> {
+    fn acquire(file: &'a File) -> io::Result<Self> {
+        file.try_lock().map_err(io::Error::from)?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for DownloadLock<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Installs a completed, app-owned `NAME.bin.zst` download beside the archive.
 /// Returns the path to `NAME.bin`. The caller must finish writing the download
 /// before calling and must not replace that path while installation is running.
@@ -34,7 +52,7 @@ pub fn install_paged_download(download: impl AsRef<Path>) -> Result<PathBuf, Pac
         .unwrap_or(Path::new("."));
     let archive = File::open(download)?;
     // Two installers must not consume the same completed download simultaneously.
-    archive.try_lock().map_err(io::Error::from)?;
+    let _lock = DownloadLock::acquire(&archive)?;
     #[cfg(unix)]
     let parent = File::open(directory)?;
     let mut staged = tempfile::NamedTempFile::new_in(directory)?;
@@ -68,4 +86,27 @@ pub fn install_paged_download(download: impl AsRef<Path>) -> Result<PathBuf, Pac
     #[cfg(unix)]
     parent.sync_all()?;
     Ok(destination)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_can_lock_while_an_inherited_descriptor_is_still_open() {
+        let temp = tempfile::NamedTempFile::new().unwrap();
+        let other = File::open(temp.path()).unwrap();
+        let inherited;
+        {
+            let archive = File::open(temp.path()).unwrap();
+            let _lock = DownloadLock::acquire(&archive).unwrap();
+            inherited = archive.try_clone().unwrap();
+            assert!(matches!(
+                other.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+        }
+        let _retry = DownloadLock::acquire(&other).unwrap();
+        drop(inherited);
+    }
 }

@@ -395,3 +395,21 @@ fn file_load_owns_data_and_reports_metadata() {
         Err(CountryDbError::Io(_))
     ));
 }
+
+#[cfg(feature = "parallel")]
+#[test]
+fn mixed_batches_keep_mapped_addresses_duplicates_and_misses_in_place() {
+    let db = db(&[(1, 3, 0)], &[(10, 13, 1)], true);
+    let items: [IpAddr; 5] = [
+        Ipv4Addr::from(1).into(),
+        Ipv6Addr::from(13).into(),
+        Ipv4Addr::from(3).to_ipv6_mapped().into(),
+        Ipv6Addr::from(14).into(),
+        Ipv4Addr::from(0).into(),
+    ];
+    for len in [0, 1, 2047, 2048, 4099] {
+        let ips: Vec<_> = items.into_iter().cycle().take(len).collect();
+        let expected: Vec<_> = ips.iter().map(|&ip| db.lookup(ip)).collect();
+        assert_eq!(db.lookup_batch(&ips), expected);
+    }
+}

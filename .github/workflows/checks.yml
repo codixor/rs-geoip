@@ -31,6 +31,8 @@ jobs:
           python3 -m unittest discover -s scripts/city-refresh -p test_review_places.py
           cargo clippy --locked --all-features --all-targets -- -D warnings
           cargo test --locked --all-features
+          cargo test --locked --features parallel --lib
+          cargo test --locked --no-default-features --features city,parallel --test local_ip_fallback
           RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps
       - name: Check the completed-download installer
         if: matrix.features == 'city,build'

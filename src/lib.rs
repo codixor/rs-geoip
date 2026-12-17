@@ -46,3 +46,21 @@ impl GeoPoint {
         (self.latitude, self.longitude)
     }
 }
+
+#[cfg(all(feature = "parallel", any(feature = "country", feature = "city")))]
+fn lookup_batch<T: Send>(
+    ips: &[std::net::IpAddr],
+    min_chunk: usize,
+    lookup: impl Fn(std::net::IpAddr) -> T + Sync + Send,
+) -> Vec<T> {
+    use rayon::prelude::*;
+    if ips.len() < 2 * min_chunk {
+        ips.iter().copied().map(lookup).collect()
+    } else {
+        ips.par_iter()
+            .with_min_len(min_chunk)
+            .copied()
+            .map(lookup)
+            .collect()
+    }
+}

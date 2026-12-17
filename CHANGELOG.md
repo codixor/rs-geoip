@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.2
+
+- Enable `parallel` for ordered country, city and time-zone batches and bounded Rayon pack building. The default country reader remains dependency-free.
+- Explicitly unlock the downloaded archive on installer exit so an immediate retry can proceed even when another process inherited a file descriptor.
+- Refresh Serde and serde_json. Keep the compact pack format and the existing December city snapshot.
+
 ## 0.6.1
 
 - Resolve IPv4-mapped IPv6 city queries through the IPv4 ranges in flat, paged and memory-mapped readers. Existing packs need no rebuild.

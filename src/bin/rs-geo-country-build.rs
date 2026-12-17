@@ -106,7 +106,7 @@ fn parse_v6(field: &str) -> Option<u128> {
     }
 }
 
-fn read_table<T: Ord + Copy>(
+fn read_table<T: Ord + Copy + Send>(
     path: &Path,
     codes: &mut Codes,
     parse: fn(&str) -> Option<T>,
@@ -151,6 +151,15 @@ fn read_table<T: Ord + Copy>(
             line,
         });
     }
+    // The line number breaks ties, keeping overlap diagnostics deterministic.
+    #[cfg(feature = "parallel")]
+    if ranges.len() >= 16_384 {
+        use rayon::prelude::*;
+        ranges.par_sort_unstable_by_key(|r| (r.start, r.line));
+    } else {
+        ranges.sort_unstable_by_key(|r| (r.start, r.line));
+    }
+    #[cfg(not(feature = "parallel"))]
     ranges.sort_unstable_by_key(|r| (r.start, r.line));
     // Detect conflicts on original rows, so a merged run cannot hide the source line.
     for pair in ranges.windows(2) {

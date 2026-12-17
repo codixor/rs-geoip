@@ -138,48 +138,57 @@ struct Encoded {
 }
 
 impl Encoded {
-    fn new<T>(ranges: &[T]) -> Result<Self, PackedIpCityError>
+    fn new<T: Sync>(ranges: &[T]) -> Result<Self, PackedIpCityError>
     where
         for<'a> Record: From<&'a T>,
     {
         let mut entries = Vec::new();
         let mut data = Vec::new();
-        for page in ranges.chunks(PAGE) {
-            entries.push(Entry {
-                first: Record::from(&page[0]).first.to_be_bytes(),
-                offset: u32::try_from(data.len())
-                    .map_err(|_| invalid())?
-                    .to_le_bytes(),
-            });
-            let mut mask = vec![0u8; page.len().div_ceil(8)];
-            let mut spans = Vec::new();
-            let mut ids = vec![0u8; page.len() * 4];
-            let mut previous = None;
-            for (i, r) in page.iter().map(Record::from).enumerate() {
-                if let Some(last) = previous {
-                    let gap = r.first - last - 1;
-                    if gap != 0 {
-                        mask[i / 8] |= 1 << (i % 8);
-                        put_span(&mut spans, gap - 1);
+        super::encode_blocks(
+            ranges,
+            PAGE,
+            |page| {
+                let first = Record::from(&page[0]).first.to_be_bytes();
+                let mut mask = vec![0u8; page.len().div_ceil(8)];
+                let mut spans = Vec::new();
+                let mut ids = vec![0u8; page.len() * 4];
+                let mut previous = None;
+                for (i, r) in page.iter().map(Record::from).enumerate() {
+                    if let Some(last) = previous {
+                        let gap = r.first - last - 1;
+                        if gap != 0 {
+                            mask[i / 8] |= 1 << (i % 8);
+                            put_span(&mut spans, gap - 1);
+                        }
                     }
+                    put_span(&mut spans, r.last - r.first);
+                    for (lane, b) in r.city.to_le_bytes().into_iter().enumerate() {
+                        ids[lane * page.len() + i] = b;
+                    }
+                    previous = Some(r.last);
                 }
-                put_span(&mut spans, r.last - r.first);
-                for (lane, b) in r.city.to_le_bytes().into_iter().enumerate() {
-                    ids[lane * page.len() + i] = b;
+                let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+                if mask.iter().all(|&b| b == 0) {
+                    encoder.write_all(&[0])?;
+                } else {
+                    encoder.write_all(&[1])?;
+                    encoder.write_all(&mask)?;
                 }
-                previous = Some(r.last);
-            }
-            let mut encoder = ZlibEncoder::new(&mut data, Compression::default());
-            if mask.iter().all(|&b| b == 0) {
-                encoder.write_all(&[0])?;
-            } else {
-                encoder.write_all(&[1])?;
-                encoder.write_all(&mask)?;
-            }
-            encoder.write_all(&spans)?;
-            encoder.write_all(&ids)?;
-            encoder.finish()?;
-        }
+                encoder.write_all(&spans)?;
+                encoder.write_all(&ids)?;
+                Ok((first, encoder.finish()?))
+            },
+            |(first, compressed)| {
+                entries.push(Entry {
+                    first,
+                    offset: u32::try_from(data.len())
+                        .map_err(|_| invalid())?
+                        .to_le_bytes(),
+                });
+                data.extend_from_slice(&compressed);
+                Ok(())
+            },
+        )?;
         Ok(Self {
             entries,
             data,
